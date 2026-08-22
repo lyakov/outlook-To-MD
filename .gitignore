@@ -1,0 +1,17 @@
+# Generated export output and state (contains real mailbox content, never commit)
+markdown/
+state.json
+*.md.bak
+run.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+*.egg-info/
+
+# OS
+.DS_Store
+Thumbs.db
