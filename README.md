@@ -1,4 +1,4 @@
-# outlook-export
+# outlook-To-MD
 
 Exports Outlook mail (Inbox and/or Sent Items) to individual markdown files with YAML
 frontmatter metadata, for downstream LLM ingestion. Supports date/sender/subject filtering,
