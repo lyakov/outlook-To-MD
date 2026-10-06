@@ -33,18 +33,20 @@ Full usage, configuration reference, scheduling setup, and troubleshooting:
 
 ## Development / Testing
 
-The Outlook/COM dependency (`pywin32`) is imported lazily, so the module and its pure-logic
-functions are importable and testable on any platform, including CI runners without Windows or
-Outlook. The cleaning pipeline lives in `body_cleaning.py` and has no Outlook dependency at all;
-keep it in the same folder as `outlook_export.py`.
+Outlook access is isolated in `outlook_adapter.py`, the only module that touches COM objects. It
+returns plain `MailRecord` data, so the export loop, filters, state handling, Markdown writer and
+the cleaning pipeline (`body_cleaning.py`) are importable and testable on any platform, including
+CI runners without Windows or Outlook. `pywin32` is imported lazily. Keep the three modules in the
+same folder.
 
 ```bash
 pip install pytest pyyaml html2text
 pytest tests/ -v
 ```
 
-`tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects, so the export loop,
-state handling and Markdown writer are tested without Outlook. `pyyaml` is a test-only
+`tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects (Exchange senders,
+missing properties, recipient lookups), so the adapter, export loop, state handling and Markdown
+writer are tested without Outlook. `pyyaml` is a test-only
 dependency used to check that every generated frontmatter block parses; `html2text` is optional
 but lets the HTML conversion tests run.
 

@@ -138,6 +138,8 @@ Opening one of these files, you'll see something like this at the top:
 date: "2026-08-15T09:12:00"
 folder: "inbox"
 sender: "thomas.kordich@parks.nyc.gov"
+sender_name: "Thomas Kordich"
+sender_smtp_source: "message_property"
 to: "Alex Lyakhovich"
 cc: ""
 bcc: ""
@@ -155,6 +157,7 @@ cleaning_applied:
 
 followed by the full message text below the line.
 
+- **`sender`** is the sender's email address when Outlook could provide one, otherwise their name. `sender_smtp_source` says which: if it shows `unresolved`, `sender` is a name, and a `sender_x500` line holds the internal Exchange address. Add `--resolve-recipients` to also get the recipients' email addresses in a `recipients` list.
 - **`conversation_id`** lets you (or a tool) group all messages in the same email thread together, even if the subject line changed slightly over time.
 - **`attachments`** lists what was attached, by name and size. The attachment files themselves are not exported, just this list.
 - **`body_cleaning`** appears when you used a text cleanup flag. It lists each thing removed (which rule, how confident, how many characters, a short preview), any text the cleanup considered removing but kept, and the name of the `.raw.txt` copy if one was saved.

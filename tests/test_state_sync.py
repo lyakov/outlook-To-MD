@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(__file__))
 
+import outlook_adapter as adapter
 import outlook_export as oe
 from fakes import FakeMailItem, FakeNamespace, make_args
 
@@ -156,7 +157,7 @@ def test_end_date_is_inclusive_of_the_whole_day(cfg):
 
 
 def test_restrict_uses_twelve_hour_clock_with_am_pm():
-    s = oe.build_restrict("[ReceivedTime]", datetime(2026, 8, 18, 14, 30), datetime(2026, 8, 19, 0, 5))
+    s = adapter.build_restrict("[ReceivedTime]", datetime(2026, 8, 18, 14, 30), datetime(2026, 8, 19, 0, 5))
     assert "08/18/2026 02:30 PM" in s
     assert "08/19/2026 12:05 AM" in s
     assert "14:30" not in s
@@ -178,9 +179,9 @@ def test_plain_run_is_not_adhoc():
 
 
 def _run_main(monkeypatch, ns, argv):
-    monkeypatch.setattr(oe, "HAVE_WIN32COM", True)
+    monkeypatch.setattr(adapter, "HAVE_WIN32COM", True)
     fake_client = SimpleNamespace(Dispatch=lambda name: ns)
-    monkeypatch.setattr(oe, "win32com", SimpleNamespace(client=fake_client))
+    monkeypatch.setattr(adapter, "win32com", SimpleNamespace(client=fake_client))
     monkeypatch.setattr(sys, "argv", ["outlook_export.py"] + argv)
     return oe.main()
 
