@@ -117,7 +117,7 @@ python outlook_export.py
 
 with no extra flags. It will automatically pick up only what has arrived since the last run, you will not get duplicate files.
 
-**Note:** if you use `--start` to pull a specific date range on demand (like a one-off request), that does not count as your "regular" sync, it is treated as a separate, one-time pull and will not affect what the automatic recurring run picks up later.
+**Note:** if you use `--start`, `--end`, `--sender` or `--subject` to pull something specific on demand (like a one-off request), that does not count as your "regular" sync. The files are written, but the tool's record of what it already exported is not changed, so the automatic recurring run is unaffected. (`--end` includes the whole end date.) If a run reports failures (exit code 2), re-run it; the messages that failed are retried automatically.
 
 ---
 
@@ -140,6 +140,7 @@ folder: "inbox"
 sender: "taylor.morgan@example.com"
 to: "Alex Rivera"
 cc: ""
+bcc: ""
 subject: "RE: Atlas blocker review"
 conversation_id: "AAQkAG..."
 conversation_topic: "Atlas blocker review"
@@ -166,7 +167,7 @@ followed by the full message text below the line.
 Check the message printed in the command window after it finishes, it will tell you how many messages were found, filtered out, or already exported. Most often this means your filter (sender/subject) didn't match anything in the date range checked, or everything in that range was already exported previously.
 
 **Q: Will running this twice create duplicate files?**
-No. It keeps track of what it already exported and skips those automatically.
+No. It keeps track of what it already exported and skips those automatically. Each file name ends with a short code taken from the message's Outlook ID, so two messages with the same subject and time never overwrite each other.
 
 **Q: Can I get emails from a folder other than Inbox or Sent Items?**
 Not currently. Only those two are supported. Ask your admin if you need another folder covered.

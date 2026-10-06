@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.1
+**Version:** 1.2
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -50,7 +50,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `SENDER_FILTERS` | list | `[]` | Substrings matched case-insensitively against sender display name and resolved SMTP address. Empty = no filter. |
 | `SUBJECT_FILTER` | string | `""` | Substring matched case-insensitively against subject line. Empty = no filter. |
 | `DATE_START` / `DATE_END` | string or `None` | `None` | Fixed date bounds (`YYYY-MM-DD`). If `None`, the watermark or `DEFAULT_LOOKBACK_DAYS` governs the start. |
-| `OVERLAP_BUFFER_MINUTES` | int | `10` | Re-scan window applied on incremental runs to avoid missing messages near the previous run's boundary. Deduped by EntryID. |
+| `OVERLAP_BUFFER_MINUTES` | int | `180` | Re-scan window applied on incremental runs. Covers messages that reach the mailbox late (e.g. Cached Exchange Mode syncing after the message's received time). Deduped by EntryID, so a wide window only costs scan time. |
 | `DEFAULT_LOOKBACK_DAYS` | int | `30` | Used only when no state file exists yet and no explicit start date is given (i.e., first run). |
 | `STRIP_SIGNATURE` | bool | `False` | Truncates body at a detected signature opener. See Section 6. |
 | `STRIP_DISCLAIMER` | bool | `False` | Removes trailing legal/confidentiality disclaimer paragraphs. See Section 6. |
@@ -59,6 +59,8 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `STRIP_TRACKING_PIXELS` | bool | `False` | Strips 1x1/hidden `<img>` tags from HTML before text conversion. See Section 6. |
 
 **Recommendation:** narrow `DEFAULT_LOOKBACK_DAYS` before the first run on a large or long-tenured mailbox to avoid an unnecessarily wide initial scan.
+
+**Note on CONFIG-level filters:** `SENDER_FILTERS`, `SUBJECT_FILTER`, `DATE_START` and `DATE_END` in `CONFIG` define the recurring job itself, so runs using them do update `state.json`. If you change them on an existing installation, mail that arrived while the old filters were active and was excluded is not re-scanned. Use `--reset-state` with an explicit `--start` to backfill.
 
 **Note on CONFIG-level cleaning flags:** the CLI flags for these five options are enable-only. If a `STRIP_*` key is set to `True` in `CONFIG`, there is currently no CLI flag to force it off for a single run, the CONFIG default wins. Set these in `CONFIG` only if you want them on for every run by default.
 
@@ -69,11 +71,12 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | Flag | Effect |
 |---|---|
 | `--start YYYY-MM-DD` | Overrides the effective start date. Bypasses the watermark for that run (see Section 6). |
-| `--end YYYY-MM-DD` | Overrides the effective end date. |
+| `--end YYYY-MM-DD` | Overrides the effective end date. The whole day is included (the window ends at the start of the following day). |
 | `--sender TEXT` | Repeatable. Adds a sender substring filter for that run. |
 | `--subject TEXT` | Sets the subject substring filter for that run. |
 | `--folders inbox,sent` | Restricts which folders are scanned for that run. |
-| `--reset-state` | Ignores and overwrites the existing state file, forcing a full reprocess under the effective date bounds. |
+| `--reset-state` | Ignores the existing state file and starts from an empty one, forcing a full reprocess under the effective date bounds. The new state is saved only on runs that update state (not on ad hoc runs without `--update-state`). |
+| `--update-state` | Lets an ad hoc run (`--start`, `--end`, `--sender`, `--subject`) save `state.json`. Without it, ad hoc runs leave state untouched. Use only when the run's scope covers everything the recurring job should have seen. |
 | `--strip-signature` | Truncates body at a detected signature opener (see Section 6). |
 | `--strip-disclaimer` | Removes detected legal/confidentiality disclaimer paragraphs (see Section 6). |
 | `--strip-quoted-header` | Truncates body at a quoted-reply boundary (see Section 6). |
@@ -101,8 +104,10 @@ python outlook_export.py --strip-all
 Each processed message produces one file:
 
 ```
-{YYYYMMDD_HHMMSS}_{folder}_{subject-slug}.md
+{YYYYMMDD_HHMMSS}_{folder}_{subject-slug}_{entryid8}.md
 ```
+
+`entryid8` is the first 8 characters of a hash of the message's Outlook EntryID. It guarantees that two messages with the same timestamp and subject (alert bursts, mailing-list copies) get separate files. Files are written atomically (temp file, then rename), so a crash never leaves a half-written `.md`.
 
 File contents:
 
@@ -113,6 +118,7 @@ folder: "inbox"
 sender: "taylor.morgan@example.com"
 to: "Alex Rivera"
 cc: ""
+bcc: ""
 subject: "RE: Atlas blocker review"
 conversation_id: "AAQkAG..."
 conversation_topic: "Atlas blocker review"
@@ -127,6 +133,8 @@ cleaning_applied:
 
 [full message body]
 ```
+
+`bcc` is only populated on messages sent from the mailbox, where Outlook exposes the BCC list. Every text field is written as a YAML double-quoted scalar and parses with a standard YAML parser, including subjects containing backslashes, quotes, or line breaks.
 
 `conversation_id` is the stable value for programmatic thread grouping. `conversation_topic` is the human-readable equivalent and may not be unique across unrelated threads that share a subject. `cleaning_applied` lists which cleaning steps actually altered this specific message's content, not merely which were enabled for the run, an empty list (`[]`) means cleaning was enabled but found nothing to remove in that message. See Section 6 for full behavior of each option.
 
@@ -174,10 +182,22 @@ Every output file records which cleaning steps actually changed that message in 
 
 ## 7. Incremental Sync Behavior (Important for Admins)
 
-- On a normal recurring run (no `--start` flag), the script reads the last saved watermark per folder from `state.json`, subtracts `OVERLAP_BUFFER_MINUTES`, and processes everything from that point forward.
-- Messages already written in the prior run are skipped via EntryID dedupe, even though they fall inside the overlap window.
-- **Passing `--start` explicitly bypasses the watermark logic for that run and does not update `state.json`.** This is intentional: ad hoc filtered pulls (e.g., a one-off sender/date query) should not disturb the main recurring sync baseline. Do not rely on `--start` runs to advance the watermark.
-- If `state.json` is deleted, corrupted, or reset via `--reset-state`, the next unscoped run falls back to `DEFAULT_LOOKBACK_DAYS`. Because output filenames are deterministic (timestamp + folder + subject slug), reprocessing the same window overwrites the prior files rather than duplicating them.
+**Normal recurring run (no `--start`, `--end`, `--sender`, `--subject` on the command line):**
+
+- Per folder, the scan starts at the saved watermark minus `OVERLAP_BUFFER_MINUTES` and runs to the current time.
+- Messages already exported are skipped by EntryID, even though they fall inside the overlap window.
+- The watermark is the point the scan reached, not the time of the newest message written. It advances only if the folder finished with zero failures, and it never moves backward.
+- A message that cannot be exported (for example its body cannot be read) is logged as an error with its EntryID, is **not** recorded as processed, and holds the folder's watermark in place. It is retried on every following run until it succeeds. Other messages in the same run are still exported and recorded.
+- If a folder cannot be scanned at all, its state is left unchanged and the other folders still run.
+- Exit code: `0` clean, `1` fatal (bad arguments, unreadable state file, pywin32 missing), `2` run completed but at least one item or folder failed. Configure Task Scheduler alerting on non-zero.
+
+**Ad hoc runs:** any run using `--start`, `--end`, `--sender` or `--subject` exports files but leaves `state.json` byte-for-byte unchanged, so a one-off sender or date pull cannot shift the baseline of the recurring sync. Add `--update-state` only when the ad hoc run covers everything the recurring job is meant to have seen.
+
+**State file (`state.json`, version 2):** holds one watermark per folder and, per folder, the processed EntryIDs with their received times. IDs are pruned by age (older than the overlap window plus one day), not by count. Version 1 files are upgraded automatically on load. Every save is atomic and the previous good copy is kept as `state.json.bak`.
+
+**Unreadable state file:** if `state.json` is empty, truncated, or malformed, the tool moves it to `state.json.corrupt-<timestamp>`, logs an error, and exits with code 1. It does not silently start over. Recover by copying `state.json.bak` back to `state.json`, or run with `--reset-state` (plus an explicit `--start` if you need more than `DEFAULT_LOOKBACK_DAYS`).
+
+**Reprocessing:** output filenames are deterministic per message (timestamp, folder, slug, EntryID hash), so re-exporting a window overwrites the same files rather than creating duplicates. Files written before the EntryID suffix was introduced are not renamed, so a reprocessed window will contain a second copy of each of those messages under the new name. Clear the output folder first if that matters.
 
 ---
 
@@ -202,7 +222,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 |---|---|
 | Outlook "A program is trying to access your email" prompt | Occurs if COM programmatic access is not trusted for this profile. Confirm your organization's Trust Center / antivirus configuration allows programmatic access before deploying as an unattended scheduled task, or the task will hang awaiting a dialog no one is present to dismiss. |
 | Mailbox content on disk | Output markdown files contain full message bodies and sender/recipient identities in plaintext under `OUTPUT_DIR`. Apply the same access controls and retention policy to that directory as you would to mailbox exports generally. |
-| State file exposure | `state.json` contains EntryIDs, not message content, but should still be treated as internal operational data, not shared externally. |
+| State file exposure | `state.json` and `state.json.bak` contain EntryIDs and received timestamps, not message content, but should still be treated as internal operational data, not shared externally. |
 | Attachment scope | Only filename and size are captured; attachment content is never extracted or saved by this script. If content extraction is later required, that is a separate, deliberate addition, not an accidental side effect of this tool. |
 | Cleaning options alter the record | When any `strip_*` option is enabled, the exported markdown is no longer a verbatim copy of the original message, content has been deliberately removed. The `cleaning_applied` frontmatter field documents what was removed per file, but if these exports could ever serve as a record-of-truth (e.g., in a dispute or audit context), keep cleaning options off, or retain the unmodified original in Outlook, which is unaffected by this script regardless of settings. |
 
@@ -212,8 +232,8 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 
 - Only the default Inbox and Sent Mail folders are supported. Auto-archived PST content, custom subfolders, and shared mailboxes are out of scope as currently built.
 - Sent Items recipient capture uses display names, not resolved SMTP addresses, for performance. Resolving each recipient to SMTP is possible but adds a COM call per recipient per message.
-- No retry/backoff logic for transient COM failures. A failed run should simply be re-run; the watermark and EntryID dedupe make re-runs safe.
-- No built-in log rotation or centralized logging; console output only. Redirect to a file (`> run.log`) if you need a persistent record per scheduled run.
+- No in-run retry/backoff for transient COM failures. Failed items are retried automatically on the next run (they are not recorded as processed and the watermark is held back).
+- No built-in log rotation or log file; messages go to the console (errors via the standard `logging` module on stderr). Redirect to a file if you need a persistent record per scheduled run. There is no lock file, so do not let two runs overlap.
 - Cleaning options (`strip_signature`, `strip_disclaimer`, `strip_quoted_header`, `strip_signature_images`, `strip_tracking_pixels`) are heuristic pattern matches, not a structured parser. See Section 6.5 for specific failure modes.
 
 ---
@@ -225,7 +245,9 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
 | No files written, no error | Date range or sender/subject filters excluded everything; check the console summary line printed per folder (`written=`, `filtered_out=`, `dupes_skipped=`) | Widen filters or check `state.json` watermark manually |
-| Duplicate-looking files after a `--reset-state` run | Expected; filenames are deterministic and overwrite prior files with the same timestamp/subject, they are not appended as new copies | No action needed, verify content if concerned |
+| Duplicate-looking files after a `--reset-state` run | Files written by earlier versions have no EntryID suffix in their name, so re-exporting creates a second copy under the new name | Delete the old files (or the whole output folder) before a full re-export |
+| Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |
+| `State file ... is unreadable` and exit code 1 | `state.json` was corrupt; it was moved to `state.json.corrupt-<timestamp>` | Restore `state.json.bak` over `state.json`, or run with `--reset-state` |
 | Garbled or empty body text | Message was HTML-only and `html2text` is not installed, so the crude tag-stripping fallback ran | Install `html2text` for cleaner conversion |
 | A message body looks truncated with cleaning enabled | Expected behavior of `strip_quoted_header` or `strip_signature`, both intentionally cut the body at a detected boundary | Check `cleaning_applied` in that file's frontmatter to confirm which step fired; disable the specific flag if the trim is unwanted for that mail pattern |
 | Signature or disclaimer text still present with the option enabled | The wording didn't match any pattern in the detection list (under-trim, not an error) | Expected limitation of pattern-based detection; report the specific wording if a pattern addition is needed |
