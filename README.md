@@ -3,17 +3,23 @@
 Exports Outlook mail (Inbox and/or Sent Items) to individual markdown files with YAML
 frontmatter metadata, for downstream LLM ingestion. Supports date/sender/subject filtering,
 incremental recurring runs via a persisted watermark, and optional body/attachment cleaning
-(signature, disclaimer, quoted-reply, signature-image, and tracking-pixel removal).
+(signature, disclaimer, quoted-reply, signature-image, and tracking-pixel removal). Text cleaning
+is conservative by default: it removes only high-confidence matches, keeps anything uncertain,
+and records every removal in the file's frontmatter.
 
 ## Requirements
 
 - Windows OS with Outlook desktop client installed and configured (uses COM automation via
   `pywin32`; will not run on Linux/macOS)
-- Python 3.8+
-- `pip install pywin32`
-- Optional: `pip install html2text` (improves HTML-to-text fallback quality)
+- Python 3.9+
+- `pip install -r requirements.txt` (installs `pywin32` on Windows, and `html2text` for better HTML-to-text conversion)
 
 ## Quick Start
+
+```bash
+# Once, interactively, as the user that will run it: checks Outlook access and all folders
+python outlook_export.py --check
+```
 
 ```bash
 # Last 30 days, both folders, no cleaning
@@ -21,7 +27,7 @@ python outlook_export.py
 
 # Scoped, filtered, with cleaning
 python outlook_export.py --start 2026-08-11 --end 2026-08-18 \
-    --folders inbox --sender kordich --strip-all
+    --folders inbox --sender morgan --strip-all
 ```
 
 Full usage, configuration reference, scheduling setup, and troubleshooting:
@@ -31,20 +37,24 @@ Full usage, configuration reference, scheduling setup, and troubleshooting:
 
 ## Development / Testing
 
-The Outlook/COM dependency (`pywin32`) is imported lazily, so the module and its pure-logic
-functions (filtering, slugify, and the `strip_*` cleaning heuristics) are importable and
-testable on any platform, including CI runners without Windows or Outlook.
+Outlook access is isolated in `outlook_adapter.py`, the only module that touches COM objects. It
+returns plain `MailRecord` data, so the export loop, filters, state handling, Markdown writer and
+the cleaning pipeline (`body_cleaning.py`) are importable and testable on any platform, including
+CI runners without Windows or Outlook. `pywin32` is imported lazily. `ops.py` holds the run
+plumbing (logging, lock, time limit, run manifest). Keep the four modules in the same folder.
 
 ```bash
-pip install pytest
+pip install -r requirements-dev.txt
 pytest tests/ -v
 ```
 
-or, without pytest:
+`tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects (Exchange senders,
+missing properties, recipient lookups), so the adapter, export loop, state handling and Markdown
+writer are tested without Outlook. `pyyaml` is a test-only
+dependency used to check that every generated frontmatter block parses. CI
+(`.github/workflows/ci.yml`) runs the suite on Windows and Linux with Python 3.9 and 3.12.
 
-```bash
-python tests/test_cleaning.py
-```
+The cleaning tests can also run without pytest: `python tests/test_cleaning.py`.
 
 ## Data Handling Note
 

@@ -1,0 +1,4 @@
+# Runtime dependencies. pywin32 is Windows-only; everything else in the app is cross-platform.
+pywin32>=306; sys_platform == "win32"
+# Optional but recommended: much better HTML-to-text conversion than the built-in fallback.
+html2text>=2020.1.16
