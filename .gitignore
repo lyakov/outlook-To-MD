@@ -2,6 +2,8 @@
 markdown/
 state.json
 *.md.bak
+*.raw.txt
+state.json.*
 run.log
 
 # Python
@@ -15,3 +17,7 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+*.log
+*.lock
+runs/
+logs/

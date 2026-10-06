@@ -75,9 +75,9 @@ By default, the exported text is the full, unmodified message body. If you'd rat
 
 | Flag | Removes |
 |---|---|
-| `--strip-signature` | Sign-offs like "Best regards, Name" or "Sent from my iPhone" |
+| `--strip-signature` | Sign-off blocks at the end like "Best regards, Name" or "Sent from my iPhone" |
 | `--strip-disclaimer` | Legal/confidentiality paragraphs often auto-added at the bottom of corporate email |
-| `--strip-quoted-header` | The quoted prior message when you're looking at a reply (the "-----Original Message-----" or "On ... wrote:" section and everything below it) |
+| `--strip-quoted-header` | The quoted prior message below a reply (the "-----Original Message-----" or "On ... wrote:" section). Forwarded messages, bottom-posted replies and inline replies are left alone |
 | `--strip-signature-images` | Embedded logo/signature images from the attachments list (these aren't real attachments, just graphics in someone's signature) |
 | `--strip-tracking-pixels` | Invisible 1x1 tracking images sometimes embedded in marketing or newsletter-style emails |
 
@@ -101,13 +101,15 @@ python outlook_export.py --start 2026-08-11 --end 2026-08-18 --sender morgan --s
 
 **These are off by default** and stay off unless you specifically add them to your command (or your admin has set one on permanently). Nothing changes about your existing exports unless you use these flags.
 
-**A note on accuracy:** this cleanup uses pattern-matching, not a perfect reader of every email format, so it can occasionally miss a signature style it doesn't recognize, or very rarely trim a bit more than intended. If you're using this for anything where the exact original wording matters, check the `cleaning_applied` note at the top of the file (see Section 6) to see exactly what was removed from that message, or leave these options off and keep the full original text.
+**A note on accuracy:** by default (`conservative` mode) the cleanup only removes things it is sure about. If it is unsure, for example a "Thanks," followed by more text, a reply typed below the quoted message, or a forwarded email, it leaves the text in and notes why under `body_cleaning` > `warnings` in the file's header (see Section 6). The usual mistake is therefore a signature left in, not content deleted. Add `--cleaning-mode aggressive` for a more thorough cleanup if you are willing to review the results. When something is removed with less than full certainty, the original body is saved next to the file as `<name>.raw.txt`; use `--keep-raw always` to save it every time. If the exact original wording matters, leave these options off.
 
 ---
 
 ## 5. Running It Regularly
 
 If your admin has scheduled this to run automatically, you do not need to do anything, new mail will be picked up on its own on the configured schedule.
+
+If you are setting this up yourself for the first time, run `python outlook_export.py --check` once. It confirms Outlook is reachable and that the output folders can be written, and it exports nothing.
 
 If you want to run it yourself on demand between scheduled runs, just run:
 
@@ -117,7 +119,7 @@ python outlook_export.py
 
 with no extra flags. It will automatically pick up only what has arrived since the last run, you will not get duplicate files.
 
-**Note:** if you use `--start` to pull a specific date range on demand (like a one-off request), that does not count as your "regular" sync, it is treated as a separate, one-time pull and will not affect what the automatic recurring run picks up later.
+**Note:** if you use `--start`, `--end`, `--sender` or `--subject` to pull something specific on demand (like a one-off request), that does not count as your "regular" sync. The files are written, but the tool's record of what it already exported is not changed, so the automatic recurring run is unaffected. (`--end` includes the whole end date.) If a run reports failures (exit code 2), re-run it; the messages that failed are retried automatically.
 
 ---
 
@@ -138,8 +140,11 @@ Opening one of these files, you'll see something like this at the top:
 date: "2026-08-15T09:12:00"
 folder: "inbox"
 sender: "taylor.morgan@example.com"
+sender_name: "Taylor Morgan"
+sender_smtp_source: "message_property"
 to: "Alex Rivera"
 cc: ""
+bcc: ""
 subject: "RE: Atlas blocker review"
 conversation_id: "AAQkAG..."
 conversation_topic: "Atlas blocker review"
@@ -154,8 +159,10 @@ cleaning_applied:
 
 followed by the full message text below the line.
 
+- **`sender`** is the sender's email address when Outlook could provide one, otherwise their name. `sender_smtp_source` says which: if it shows `unresolved`, `sender` is a name, and a `sender_x500` line holds the internal Exchange address. Add `--resolve-recipients` to also get the recipients' email addresses in a `recipients` list.
 - **`conversation_id`** lets you (or a tool) group all messages in the same email thread together, even if the subject line changed slightly over time.
 - **`attachments`** lists what was attached, by name and size. The attachment files themselves are not exported, just this list.
+- **`body_cleaning`** appears when you used a text cleanup flag. It lists each thing removed (which rule, how confident, how many characters, a short preview), any text the cleanup considered removing but kept, and the name of the `.raw.txt` copy if one was saved.
 - **`cleaning_applied`** only appears with content if you used one of the cleanup flags from Section 4, and lists exactly which ones actually changed something in that specific message. If you didn't use any cleanup flags, or a flag was on but found nothing to remove in that message, this will show as empty (`[]`).
 
 ---
@@ -166,7 +173,7 @@ followed by the full message text below the line.
 Check the message printed in the command window after it finishes, it will tell you how many messages were found, filtered out, or already exported. Most often this means your filter (sender/subject) didn't match anything in the date range checked, or everything in that range was already exported previously.
 
 **Q: Will running this twice create duplicate files?**
-No. It keeps track of what it already exported and skips those automatically.
+No. It keeps track of what it already exported and skips those automatically. Each file name ends with a short code taken from the message's Outlook ID, so two messages with the same subject and time never overwrite each other.
 
 **Q: Can I get emails from a folder other than Inbox or Sent Items?**
 Not currently. Only those two are supported. Ask your admin if you need another folder covered.
@@ -184,7 +191,7 @@ Yes, since they are plain text markdown files, any text search tool (including f
 The cleanup only recognizes common signature patterns (things like "Best regards," or "Sent from my iPhone"). If someone's sign-off doesn't match one of those patterns, it won't be caught. This is a known limitation, not a bug, let your admin know the specific wording if you'd like it added to the recognized list.
 
 **Q: Will cleanup options ever remove something I actually wanted to keep?**
-It's possible but uncommon, since the patterns are fairly specific. If you're worried about that for a particular export, check the `cleaning_applied` field in the file (Section 6) to see exactly what was removed, or simply don't use the cleanup flags for that run and keep the full original text.
+It is much less likely in the default conservative mode, which skips anything it is unsure about, but no pattern-based cleanup is perfect. Check `body_cleaning` in the file (Section 6) to see exactly what was removed, open the `.raw.txt` copy when one exists, or don't use the cleanup flags for that run and keep the full original text.
 
 **Q: Do cleanup options change anything in Outlook itself?**
 No. They only affect the markdown copy this tool creates. Your original email in Outlook is never modified.
