@@ -23,18 +23,25 @@ USAGE
     python outlook_export.py --strip-all
 
 CLEANING OPTIONS (all off by default, enable via flag or CONFIG)
-    --strip-signature          Truncate body at a detected signature block
+    --strip-signature          Remove a signature block at the end of the message
                                 (e.g. "Best regards," + name/title, "Sent from my iPhone")
     --strip-disclaimer         Remove trailing legal/confidentiality disclaimer paragraphs
-    --strip-quoted-header      Truncate body at a quoted-reply boundary
+    --strip-quoted-header      Remove the quoted earlier thread below the new text
                                 ("-----Original Message-----", "On ... wrote:")
     --strip-signature-images   Exclude hidden/inline embedded images (logos, sig graphics)
                                 from the attachments list in frontmatter
     --strip-tracking-pixels    Strip 1x1/hidden <img> tags from HTML before text conversion
     --strip-all                Shorthand for enabling all five options above
 
+    --cleaning-mode MODE       conservative (default): remove only high-confidence matches and
+                                keep anything uncertain; aggressive: also remove medium ones
+    --keep-raw POLICY          never | on-warning (default) | always: save the pre-cleaning body
+                                as <file>.raw.txt next to the cleaned .md
+
     Each output file's frontmatter includes a `cleaning_applied` list recording which
-    steps actually changed that message's content, for auditability.
+    steps actually changed that message's content, and (when a text step is enabled) a
+    `body_cleaning` block listing each removal with its rule, confidence, size and hash.
+    The cleaning logic lives in body_cleaning.py, which must sit next to this script.
 
 NOTES
     - First run with no state file processes the full configured date range.
@@ -47,9 +54,10 @@ NOTES
       The exit code is 2 when any item or folder failed, 1 for fatal errors, 0 otherwise.
     - This script must be run on a Windows machine with Outlook configured.
       It will not run in a Linux sandbox or without Outlook installed.
-    - Cleaning options use heuristic pattern matching, not a parser, and can
-      occasionally over- or under-trim on unusual formatting. Spot-check output
-      after first enabling any strip_* option against your typical mail patterns.
+    - Cleaning options use heuristics, not a parser. In the default conservative mode
+      they keep content when unsure, so the usual error is leaving a little extra text in,
+      not deleting message content. Spot-check output after first enabling any strip_*
+      option against your typical mail patterns.
 """
 
 import argparse
@@ -76,11 +84,11 @@ except ImportError:
     win32com = None
     HAVE_WIN32COM = False
 
-try:
-    import html2text
-    HAVE_HTML2TEXT = True
-except ImportError:
-    HAVE_HTML2TEXT = False
+from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import these from here)
+    DEFAULT_MODE, MODES, CleaningResult, clean_body, clean_text, html_to_text,
+    strip_disclaimer_block, strip_quoted_header_block, strip_signature_block,
+    strip_tracking_pixels_html,
+)
 
 log = logging.getLogger("outlook_export")
 
@@ -106,7 +114,13 @@ CONFIG = {
     "STRIP_QUOTED_HEADER": False,       # truncate body at "-----Original Message-----" / "On ... wrote:" boundary
     "STRIP_SIGNATURE_IMAGES": False,    # exclude hidden/inline embedded images (logos, sig graphics) from attachments list
     "STRIP_TRACKING_PIXELS": False,     # strip 1x1 / hidden <img> tags from HTML before text conversion
+
+    # How text cleaning behaves (see docs/admin_manual.md section 6)
+    "CLEANING_MODE": "conservative",    # "conservative": apply only high-confidence removals; "aggressive": also medium
+    "KEEP_RAW": "on-warning",           # write <file>.raw.txt with the pre-cleaning body: "never" | "on-warning" | "always"
 }
+
+KEEP_RAW_CHOICES = ("never", "on-warning", "always")
 
 OUTLOOK_FOLDER_IDS = {
     "inbox": 6,   # olFolderInbox
@@ -126,48 +140,6 @@ STATE_ID_RETENTION = timedelta(days=1)
 PR_ATTACHMENT_HIDDEN = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
 PR_ATTACH_CONTENT_ID = "http://schemas.microsoft.com/mapi/proptag/0x3712001E"
 INLINE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
-
-
-# ----------------------------------------------------------------------------
-# CLEANING PATTERNS (used by strip_* options below)
-# ----------------------------------------------------------------------------
-
-# Boundary markers indicating a quoted prior message begins (Outlook/Gmail/Apple Mail styles)
-QUOTED_HEADER_PATTERNS = [
-    re.compile(r"^-{5,}\s*Original Message\s*-{5,}", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^_{10,}\s*$", re.MULTILINE),
-    re.compile(r"^From:\s.+\r?\nSent:\s.+\r?\nTo:\s.+\r?\nSubject:\s.+", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^On .{0,120} wrote:\s*$", re.IGNORECASE | re.MULTILINE),
-]
-
-# Lines that typically open a signature block; everything from this line onward is dropped
-SIGNATURE_START_PATTERNS = [
-    re.compile(r"^--\s*$", re.MULTILINE),
-    re.compile(r"^(best|kind|warm)\s+regards,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^regards,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^sincerely,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^(many\s+)?thanks,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^best,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^cheers,?\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^sent from my (iphone|ipad|android|mobile device|samsung.*)\s*$", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"^get outlook for (ios|android)\s*$", re.IGNORECASE | re.MULTILINE),
-]
-
-# Phrases characteristic of legal/confidentiality disclaimer paragraphs
-DISCLAIMER_KEYWORDS = [
-    "confidential", "intended recipient", "intended solely", "if you have received this email in error",
-    "this email and any files transmitted", "may contain confidential", "please notify the sender",
-    "this message is intended only for", "unauthorized use", "delete this email", "disclaimer",
-    "do not represent the views of", "privileged information",
-]
-
-# HTML <img> patterns characteristic of tracking pixels
-TRACKING_PIXEL_PATTERNS = [
-    re.compile(r'<img[^>]*\bwidth\s*=\s*["\']?0?1["\']?[^>]*\bheight\s*=\s*["\']?0?1["\']?[^>]*>', re.IGNORECASE),
-    re.compile(r'<img[^>]*\bheight\s*=\s*["\']?0?1["\']?[^>]*\bwidth\s*=\s*["\']?0?1["\']?[^>]*>', re.IGNORECASE),
-    re.compile(r'<img[^>]*style\s*=\s*["\'][^"\']*display\s*:\s*none[^"\']*["\'][^>]*>', re.IGNORECASE),
-    re.compile(r'<img[^>]*(open|track|pixel|beacon)[^>]*\.(gif|png)[^>]*>', re.IGNORECASE),
-]
 
 
 # ----------------------------------------------------------------------------
@@ -345,83 +317,6 @@ def get_recipients(mail_item):
     return buckets[OL_TO], buckets[OL_CC], buckets[OL_BCC]
 
 
-def strip_tracking_pixels_html(html_body):
-    """Removes 1x1 / hidden / known-tracking <img> tags from raw HTML before text conversion."""
-    cleaned = html_body
-    for pattern in TRACKING_PIXEL_PATTERNS:
-        cleaned = pattern.sub("", cleaned)
-    return cleaned
-
-
-def strip_quoted_header_block(body):
-    """Truncates the body at the first quoted-reply boundary (Outlook/Gmail/Apple Mail styles).
-    Everything from that marker onward, i.e. the quoted prior message, is dropped, since it is
-    redundant with the earlier message already captured as its own export and linked via
-    conversation_id."""
-    earliest_cut = None
-    for pattern in QUOTED_HEADER_PATTERNS:
-        match = pattern.search(body)
-        if match and (earliest_cut is None or match.start() < earliest_cut):
-            earliest_cut = match.start()
-    if earliest_cut is not None:
-        return body[:earliest_cut].rstrip()
-    return body
-
-
-def strip_signature_block(body):
-    """Truncates the body at the first detected signature opener (e.g. '--', 'Best regards,',
-    'Sent from my iPhone'). Signatures are assumed to run to the end of the message."""
-    earliest_cut = None
-    for pattern in SIGNATURE_START_PATTERNS:
-        match = pattern.search(body)
-        if match and (earliest_cut is None or match.start() < earliest_cut):
-            earliest_cut = match.start()
-    if earliest_cut is not None:
-        return body[:earliest_cut].rstrip()
-    return body
-
-
-def strip_disclaimer_block(body):
-    """Removes trailing paragraph(s) that read as legal/confidentiality disclaimers, identified
-    by keyword density rather than a fixed template, since disclaimer wording varies by org."""
-    paragraphs = re.split(r"\n\s*\n", body)
-    kept = []
-    for para in paragraphs:
-        lower = para.lower()
-        hits = sum(1 for kw in DISCLAIMER_KEYWORDS if kw in lower)
-        # require 2+ distinct keyword hits to avoid false-positives on ordinary sentences
-        if hits >= 2:
-            continue
-        kept.append(para)
-    return "\n\n".join(kept).strip()
-
-
-def clean_body(body, options):
-    """Applies enabled cleaning steps in a fixed, deliberate order:
-    1. quoted-header truncation (drops trailing quoted thread first, so signature/disclaimer
-       detection below only looks at the current message, not earlier quoted ones)
-    2. signature stripping
-    3. disclaimer stripping
-    Returns (cleaned_body, list_of_steps_applied) for frontmatter auditability."""
-    applied = []
-    if options.get("strip_quoted_header"):
-        new_body = strip_quoted_header_block(body)
-        if new_body != body:
-            applied.append("strip_quoted_header")
-        body = new_body
-    if options.get("strip_signature"):
-        new_body = strip_signature_block(body)
-        if new_body != body:
-            applied.append("strip_signature")
-        body = new_body
-    if options.get("strip_disclaimer"):
-        new_body = strip_disclaimer_block(body)
-        if new_body != body:
-            applied.append("strip_disclaimer")
-        body = new_body
-    return body, applied
-
-
 @dataclass
 class BodyResult:
     text: str
@@ -447,17 +342,8 @@ def get_body_result(mail_item, options=None):
     try:
         html_body = mail_item.HTMLBody
         if html_body and html_body.strip():
-            if options.get("strip_tracking_pixels"):
-                html_body = strip_tracking_pixels_html(html_body)
-            if HAVE_HTML2TEXT:
-                h = html2text.HTML2Text()
-                h.ignore_images = True
-                h.ignore_links = False
-                return BodyResult(h.handle(html_body).strip(), "html2text")
-            # crude fallback: strip tags
-            text = re.sub(r"<[^>]+>", " ", html_body)
-            text = re.sub(r"\s+", " ", text)
-            return BodyResult(text.strip(), "html_fallback")
+            text, source = html_to_text(html_body, strip_tracking=bool(options.get("strip_tracking_pixels")))
+            return BodyResult(text, source)
     except Exception as e:
         errors.append(f"HTMLBody: {e!r}")
     if errors:
@@ -550,9 +436,56 @@ def entry_id_suffix(entry_id):
     return hashlib.sha1(entry_id.encode("utf-8", "replace")).hexdigest()[:8]
 
 
+def should_keep_raw(result, keep_raw):
+    """Whether the pre-cleaning body should be saved next to the cleaned file."""
+    if result is None or not result.removals:
+        return False   # nothing was removed, so the cleaned body already is the original
+    if keep_raw == "always":
+        return True
+    if keep_raw == "on-warning":
+        return result.review_recommended
+    return False
+
+
+def render_body_cleaning(result, raw_filename):
+    """YAML lines for the `body_cleaning` frontmatter block (audit trail for text cleaning)."""
+    lines = [
+        "body_cleaning:",
+        f"  mode: {yaml_escape(result.mode)}",
+        "  rules_enabled:" if result.rules_enabled else "  rules_enabled: []",
+    ]
+    lines += [f"    - {rule}" for rule in result.rules_enabled]
+    lines.append(f"  removed_chars: {result.removed_chars}")
+    if result.removals:
+        lines.append("  removals:")
+        for r in result.removals:
+            lines += [
+                f"    - rule: {yaml_escape(r.rule)}",
+                f"      confidence: {yaml_escape(r.confidence)}",
+                f"      chars: {r.chars}",
+                f"      sha1: {yaml_escape(r.sha1)}",
+                f"      preview: {yaml_escape(r.preview)}",
+            ]
+    else:
+        lines.append("  removals: []")
+    if result.warnings:
+        lines.append("  warnings:")
+        lines += [f"    - {yaml_escape(w)}" for w in result.warnings]
+    else:
+        lines.append("  warnings: []")
+    if raw_filename:
+        lines.append(f"  raw_body_file: {yaml_escape(raw_filename)}")
+    return "\n".join(lines)
+
+
 def write_markdown(output_dir, folder_label, mail_item, entry_id, sender_email, to_list, cc_list,
-                   bcc_list, body, attachments, cleaning_applied=None):
-    """Writes one message atomically and returns (filepath, received_datetime)."""
+                   bcc_list, body, attachments, cleaning_applied=None, cleaning_result=None,
+                   keep_raw="on-warning"):
+    """Writes one message atomically and returns (filepath, received_datetime).
+
+    If `cleaning_result` is given and text cleaning was enabled, a `body_cleaning` block is added
+    to the frontmatter. When should_keep_raw() says so, the pre-cleaning body is written first to
+    '<name>.raw.txt' (deliberately not .md, so ingestion globs do not index it twice)."""
     cleaning_applied = cleaning_applied or []
     if not entry_id:
         raise ValueError("refusing to write a message without an EntryID")
@@ -569,6 +502,7 @@ def write_markdown(output_dir, folder_label, mail_item, entry_id, sender_email, 
     slug = slugify(subject)
     filename = f"{timestamp_str}_{folder_label}_{slug}_{entry_id_suffix(entry_id)}.md"
     filepath = os.path.join(output_dir, filename)
+    raw_filename = filename[:-3] + ".raw.txt"
 
     conversation_id = ""
     conversation_topic = ""
@@ -597,6 +531,11 @@ def write_markdown(output_dir, folder_label, mail_item, entry_id, sender_email, 
     # Outlook bodies use CRLF; normalize so files have one consistent line ending.
     body = scrub_text(body).replace("\r\n", "\n").replace("\r", "\n")
 
+    body_cleaning_block = ""
+    keep_raw_file = bool(cleaning_result is not None and should_keep_raw(cleaning_result, keep_raw))
+    if cleaning_result is not None and cleaning_result.rules_enabled:
+        body_cleaning_block = "\n" + render_body_cleaning(cleaning_result, raw_filename if keep_raw_file else None)
+
     frontmatter = f"""---
 date: {yaml_escape(date_field.isoformat())}
 folder: {yaml_escape(folder_label)}
@@ -611,12 +550,14 @@ entry_id: {yaml_escape(entry_id)}
 attachments:
 {attachment_lines}
 cleaning_applied:
-{cleaning_lines}
+{cleaning_lines}{body_cleaning_block}
 ---
 
 {body}
 """
 
+    if keep_raw_file:
+        atomic_write_text(os.path.join(output_dir, raw_filename), cleaning_result.original_text)
     atomic_write_text(filepath, frontmatter)
     return filepath, date_field
 
@@ -686,12 +627,14 @@ def export_item(item, entry_id, folder_label, sender_filters, subject_filter, cl
     body_result = get_body_result(item, cleaning_options)
     if body_result.error:
         raise ExportError(f"body could not be read ({body_result.error})")
-    body, cleaning_applied = clean_body(body_result.text, cleaning_options)
+    result = clean_text(body_result.text, cleaning_options,
+                        mode=cleaning_options.get("cleaning_mode", DEFAULT_MODE), subject=subject)
     attachments = get_attachments_meta(item, cleaning_options)
 
     _, received = write_markdown(
         CONFIG["OUTPUT_DIR"], folder_label, item, entry_id, sender_email, to_list, cc_list,
-        bcc_list, body, attachments, cleaning_applied
+        bcc_list, result.text, attachments, result.applied_steps, cleaning_result=result,
+        keep_raw=cleaning_options.get("keep_raw", "on-warning")
     )
     return received
 
@@ -722,6 +665,8 @@ def process_folder(outlook_ns, folder_label, args, state):
         "strip_quoted_header": bool(args.strip_quoted_header or CONFIG["STRIP_QUOTED_HEADER"]),
         "strip_signature_images": bool(args.strip_signature_images or CONFIG["STRIP_SIGNATURE_IMAGES"]),
         "strip_tracking_pixels": bool(args.strip_tracking_pixels or CONFIG["STRIP_TRACKING_PIXELS"]),
+        "cleaning_mode": args.cleaning_mode or CONFIG["CLEANING_MODE"],
+        "keep_raw": args.keep_raw or CONFIG["KEEP_RAW"],
     }
 
     processed_ids = dict(state.get("processed_ids", {}).get(folder_label, {}))
@@ -833,6 +778,12 @@ def main():
                          help="Strip 1x1/hidden <img> tags from HTML before text conversion")
     parser.add_argument("--strip-all", action="store_true",
                          help="Shorthand for enabling all five strip_* options above")
+    parser.add_argument("--cleaning-mode", choices=sorted(MODES),
+                         help="conservative (default): remove only high-confidence matches and keep "
+                              "anything uncertain; aggressive: also remove medium-confidence matches")
+    parser.add_argument("--keep-raw", choices=KEEP_RAW_CHOICES,
+                         help="Save the pre-cleaning body as <file>.raw.txt: never | on-warning "
+                              "(default: only when a removal needs review) | always")
     args = parser.parse_args()
 
     if args.strip_all:
@@ -841,6 +792,12 @@ def main():
         args.strip_quoted_header = True
         args.strip_signature_images = True
         args.strip_tracking_pixels = True
+
+    for label, value, choices in (("CLEANING_MODE", CONFIG["CLEANING_MODE"], MODES),
+                                  ("KEEP_RAW", CONFIG["KEEP_RAW"], KEEP_RAW_CHOICES)):
+        if value not in choices:
+            print(f"ERROR: CONFIG[{label!r}] = {value!r} is invalid. Valid options: {sorted(choices)}")
+            sys.exit(1)
 
     folders = (
         [f.strip().lower() for f in args.folders.split(",")]

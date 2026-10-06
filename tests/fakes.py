@@ -105,7 +105,7 @@ def make_args(**overrides):
         start=None, end=None, sender_filters=None, subject=None, folders=None,
         reset_state=False, update_state=False, strip_signature=False, strip_disclaimer=False,
         strip_quoted_header=False, strip_signature_images=False, strip_tracking_pixels=False,
-        strip_all=False,
+        strip_all=False, cleaning_mode=None, keep_raw=None,
     )
     values.update(overrides)
     return argparse.Namespace(**values)

@@ -3,7 +3,9 @@
 Exports Outlook mail (Inbox and/or Sent Items) to individual markdown files with YAML
 frontmatter metadata, for downstream LLM ingestion. Supports date/sender/subject filtering,
 incremental recurring runs via a persisted watermark, and optional body/attachment cleaning
-(signature, disclaimer, quoted-reply, signature-image, and tracking-pixel removal).
+(signature, disclaimer, quoted-reply, signature-image, and tracking-pixel removal). Text cleaning
+is conservative by default: it removes only high-confidence matches, keeps anything uncertain,
+and records every removal in the file's frontmatter.
 
 ## Requirements
 
@@ -32,17 +34,19 @@ Full usage, configuration reference, scheduling setup, and troubleshooting:
 ## Development / Testing
 
 The Outlook/COM dependency (`pywin32`) is imported lazily, so the module and its pure-logic
-functions (filtering, slugify, and the `strip_*` cleaning heuristics) are importable and
-testable on any platform, including CI runners without Windows or Outlook.
+functions are importable and testable on any platform, including CI runners without Windows or
+Outlook. The cleaning pipeline lives in `body_cleaning.py` and has no Outlook dependency at all;
+keep it in the same folder as `outlook_export.py`.
 
 ```bash
-pip install pytest pyyaml
+pip install pytest pyyaml html2text
 pytest tests/ -v
 ```
 
 `tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects, so the export loop,
 state handling and Markdown writer are tested without Outlook. `pyyaml` is a test-only
-dependency used to check that every generated frontmatter block parses.
+dependency used to check that every generated frontmatter block parses; `html2text` is optional
+but lets the HTML conversion tests run.
 
 The cleaning tests can also run without pytest: `python tests/test_cleaning.py`.
 
