@@ -1,0 +1,676 @@
+# SESSION HANDOFF RECORD
+
+> Handling note: this file is committed on the working branch `claude/vigilant-mccarthy-rxubsu` only (one commit ahead of `master`, no pull request opened, not merged). It describes a history rewrite that removed real names from the repository, and it deliberately does not repeat those original strings. Do not add the original names back into any tracked file, commit message or PR text. Whether it should ever be merged to `master` is the user's decision. Credentials and secrets are not part of this record.
+
+---
+
+## 1. Session Identity
+
+- **Date of session:** 2026-10-06 (all CI timestamps in the session fall between roughly 13:50 and 19:00 UTC)
+- **Primary project / topic:** `outlook-To-MD`, a Python utility that exports Microsoft Outlook mail to Markdown files with YAML frontmatter for downstream LLM ingestion
+- **Secondary topics:** repository code review; five approved engineering improvements; GitHub pull request workflow; MIT licensing; making a GPL dependency opt-in; rewriting git history to remove real names
+- **Main objective of this session:** review the repository, then implement the five highest-value improvements so the tool can eventually run unattended and recurring on Windows through Task Scheduler
+- **Current overall status:** Ready for next step. All code work approved by the user is merged to `master`. The remaining work needs a real Windows machine with Outlook and a few user decisions.
+- **Recommended starting point for the next AI:** read sections 16 and 17, then ask the user whether the Windows validation (`python outlook_export.py --check`, then a manual run on a few days of mail) has been done and what it showed.
+
+The session began with a request to review the whole repository and recommend exactly five improvements. The user then approved them in stages, and each was implemented, tested locally, pushed to a branch, opened as a pull request, watched through CI, and merged only when the user said so. After the five improvements, three follow-up changes were made at the user's request: an MIT license, an opt-in `html2text` dependency, and a history rewrite. The tool has never been run against a real Outlook mailbox in this session.
+
+---
+
+## 2. Executive Summary
+
+- **What the user wanted:** a reliable, maintainable Outlook-to-Markdown exporter that can run repeatedly and unattended, with trustworthy data, safe cleaning, and operational visibility.
+- **What was completed:**
+  1. Review of the original ~640-line single script and 8 cleaning tests, with evidence-backed findings.
+  2. Improvement 1, write-path integrity, merged.
+  3. Improvement 2, sync-state correctness and durability, merged.
+  4. Improvement 3, staged conservative cleaning pipeline (`body_cleaning.py`), merged.
+  5. Improvement 4, Outlook adapter and layered Exchange sender resolution (`outlook_adapter.py`), merged.
+  6. Improvement 5, unattended-run operations (`ops.py`, logging, lock, watchdog, manifests, `--check`, CI, dependency files), merged.
+  7. MIT license added and merged (pull request #2).
+  8. `html2text` made opt-in and merged (pull request #3).
+  9. Git history rewritten and force-pushed to remove real names (limits below).
+- **Important decisions:** conservative cleaning by default; ad hoc CLI runs never change `state.json` unless `--update-state`; `sender` frontmatter field keeps its old meaning; MIT license with the user as holder; `html2text` opt-in because it is GPL-3.0-or-later; history rewritten with a fixed substitution list.
+- **What remains:** real-world Windows validation (none was possible here), deciding what to do with the working branch (it now carries only this handoff file), deciding whether to pursue removal of old commits that GitHub still holds, confirming employer ownership for the license, and the user's go/no-go on scheduling.
+- **Major risks:** unverified Outlook/Exchange behavior; cleaning heuristics tested only on constructed samples; old commits containing the real names still reachable on GitHub through two merged pull requests.
+
+---
+
+## 3. User's Intended Outcome
+
+- **Business/technical objective:** a production-grade utility that exports Outlook Inbox and Sent Items to Markdown for LLM/RAG ingestion, runnable repeatedly through Windows Task Scheduler, with incremental sync and auditable cleaning.
+- **Expected deliverable:** working, tested code and documentation in the GitHub repository, delivered through pull requests the user merges. A deliberately scoped set of five improvements was the agreed unit of work.
+- **Audience:** the user (a Senior IT Project Manager) and administrators who install, schedule and operate the tool; downstream LLM ingestion pipelines consume the output.
+- **Operating environment (intended):** Windows, classic Outlook desktop client, Python with `pywin32`, Task Scheduler, user-context COM automation. Exchange mailboxes are expected.
+- **Quality expectations stated or implied:** data correctness and avoidance of silent content loss above all; conservative behavior when uncertain; auditability; testability off-Windows; no unnecessary frameworks or dependencies; exports are processed representations, not forensic originals.
+
+---
+
+## 4. Starting Context
+
+All of this came from the user's opening prompt and the repository itself, not from earlier sessions.
+
+- Repository `outlook-To-MD` (GitHub owner `lyakov`), described by the user as private. The session's GitHub scope was `lyakov/outlook-to-md`.
+- Original state: one source file `outlook_export.py` (about 640 lines), `tests/test_cleaning.py` (8 tests), `README.md`, `docs/admin_manual.md`, `docs/user_manual.md`, `.gitignore`. Two commits (initial commit and "Rename repo to outlook-To-MD"). No CI, no dependency files, no license, no `.github/`.
+- Original behavior: CLI filters (date, sender, subject, folders), watermark sync with `state.json` and EntryID dedupe, regex cleaning functions applied in the order quoted-header, signature, disclaimer, YAML frontmatter output.
+- Design principles given by the user: processed exports are not originals; cleaning order matters; Exchange SMTP resolution needs defensive handling; keep platform-specific dependencies isolated so tests run off-Windows.
+- User preferences (from standing configuration): see section 10.
+
+---
+
+## 5. Work Completed During This Session
+
+### Item 1: Repository review and five-improvement recommendation
+
+**What was done:** read the full repository, ran probes against the original cleaning functions, and produced a structured assessment with five improvements, a testing-gap list, a target architecture, an implementation order and a "do not change yet" list.
+**Result:** the five improvements were (1) export write-path integrity, (2) sync state correctness and durability, (3) staged conservative cleaning pipeline, (4) Outlook adapter and Exchange address handling, (5) unattended-run operations and repository hygiene. The user approved 1 and 2 first, then asked for 3, 4 and 5 one at a time.
+**Evidence:** see section 12 for findings and the probe outputs.
+**Status:** Complete (analysis only; no files were changed during the review).
+
+### Item 2: Improvement 1, write-path integrity
+
+**What was done:** filenames gained an 8-character EntryID hash; unreadable bodies became failures instead of empty files; YAML escaping replaced with JSON-style double-quoted scalars; per-item exception isolation; atomic file writes; BCC recipients separated from CC.
+**Result:** merged as part of pull request #1.
+**Evidence:** `entry_id_suffix`, `yaml_escape`, `scrub_text`, `get_body_result`, `export_item` in `outlook_export.py`; tests in `tests/test_export_integrity.py`.
+**Status:** Complete (tested with fakes only).
+
+### Item 3: Improvement 2, sync state
+
+**What was done:** `state.json` version 2 (`{"version":2,"watermarks":{folder: iso},"processed_ids":{folder:{entry_id: received_iso}}}`), version-1 auto-upgrade, atomic saves with `.bak`, corrupt-file quarantine (`state.json.corrupt-<timestamp>`, exit 1), ad hoc runs do not save state, watermark equals scan boundary and never moves backward and is held back when any item fails, time-based ID pruning, overlap default raised from 10 to 180 minutes, `--end` made inclusive of the whole day, Restrict date string changed to a 12-hour clock, exit code 2 for runs with failures.
+**Result:** merged as part of pull request #1.
+**Evidence:** `load_state`, `save_state`, `prune_processed_ids`, `is_adhoc_run`, `resolve_date_bounds`, `process_folder` in `outlook_export.py`; tests in `tests/test_state_sync.py`.
+**Status:** Complete (tested with fakes; Outlook date-filter parsing unverified).
+
+### Item 4: Improvement 3, cleaning pipeline
+
+**What was done:** new `body_cleaning.py`. Rules propose removals with confidence `high` or `medium`; a runner applies them according to mode (`conservative` applies only high, `aggressive` also medium). Added HTML stage (`html_to_text` with `body_width=0`, built-in fallback converter), `CleaningResult`/`Removal` audit data, a `body_cleaning` frontmatter block, and an optional `<file>.raw.txt` pre-cleaning copy (`--keep-raw`). Old `strip_*_block` and `clean_body` names remain as compatibility wrappers.
+**Result:** merged as part of pull request #1.
+**Evidence:** section 9 and tests in `tests/test_cleaning_pipeline.py` (including false-positive regressions that were mutation-checked).
+**Status:** Complete (constructed samples only; real-mail quality unknown).
+
+### Item 5: Improvement 4, Outlook adapter
+
+**What was done:** new `outlook_adapter.py`, the only module touching COM objects, returning plain `MailRecord`/`Person`/`AttachmentMeta`. Two-phase reads (`read_envelope`, `read_content`). Sender resolution order: SMTP-type address, message property `PR_SENDER_SMTP_ADDRESS`, `Sender.GetExchangeUser()`, address-entry property `PR_SMTP_ADDRESS`; unresolved senders keep the raw Exchange (X500) address. Optional recipient SMTP resolution with a per-run cache. Property read failures recorded as `read_problems` and logged by name and EntryID. A test enforces that no other module uses COM names.
+**Result:** merged as part of pull request #1.
+**Status:** Complete (fakes only; Exchange behavior unverified).
+
+### Item 6: Improvement 5, operations
+
+**What was done:** new `ops.py` (rotating log, run lock, watchdog, manifests, atomic write helper); exit codes 0 to 4; `--check` pre-flight; `--version`; CONFIG keys for logs, runs, lock and timeout; `requirements.txt`, `requirements-dev.txt`, `pyproject.toml` (version 0.5.0); GitHub Actions CI on Windows and Linux; tests isolated through `tests/conftest.py`; real names in docs and tests replaced with fictional examples.
+**Result:** merged as part of pull request #1.
+**Status:** Complete (watchdog never exercised against a real Outlook security prompt).
+
+### Item 7: Pull request #1 flow
+
+**What was done:** opened, subscribed to its activity, confirmed CI green on all four jobs, updated the description after CI ran, merged with a merge commit pinned to the head SHA when the user said so, then unsubscribed and deleted the check-in reminder.
+**Result:** merged. Commit SHAs in the merge were later changed by the history rewrite (see Item 10).
+**Status:** Complete.
+
+### Item 8: MIT license (pull request #2)
+
+**What was done:** the user asked for license options, chose MIT, and named the copyright holder when asked. Added `LICENSE`, a README license section (including a note about the GPL `html2text` dependency), `license`/`license-files` in `pyproject.toml`, and a consistency test.
+**Result:** merged. `LICENSE` reads `Copyright (c) 2026 Alex Lyakhovich`.
+**Status:** Complete. Employer ownership of the code was raised as a caveat and not answered (see Q-01).
+
+### Item 9: html2text made opt-in (pull request #3)
+
+**What was done:** removed `html2text` from `requirements.txt` and from `pyproject.toml` `dependencies`; added `requirements-html.txt` and a `html` extra; dev requirements and the `dev` extra still include it; the app logs one INFO line at start when it is absent; CI gained two jobs without it; docs updated; four new tests.
+**Result:** merged as commit `db0770d` on `master`.
+**Status:** Complete.
+
+### Item 10: Git history rewrite
+
+**What was done:** used `git filter-repo --replace-text` on a copy to replace real names across all historical file contents, verified the result, and force-pushed `master` and the working branch. Replacements used (old string classes on the left, replacement on the right): a third-party sender's surname, full name and email address mapped to `Morgan`, `Taylor Morgan` and `taylor.morgan@example.com`; the user's own name in example text mapped to `Alex Rivera`, **except** the copyright line in `LICENSE`, which was preserved on purpose; a project name mapped to `Atlas`; an agency name mapped to `Example Corp`; one phrase mentioning internal mail mapped to `most internal mail`.
+**Verification performed:** a search of every commit on every branch of a fresh clone of GitHub found only the intentional `LICENSE` copyright line (and the license commit message that repeats it); the tip tree was byte-identical to the previous `master`; each historical commit differed from its original only by the substitutions, with authors and dates unchanged; 205 tests passed on the rewritten tip.
+**What it did not achieve:** GitHub keeps `refs/pull/1/head` and `refs/pull/2/head` pointing at the old commits, and pull request #1's Files-changed view is expected to display removed lines containing the old names (inferred, not verified by viewing). GitHub Support or deleting and recreating the repository is needed to remove those. Commit authorship still shows the owner's own name and email addresses; that was left unchanged.
+**Status:** Complete for branches and fresh clones; incomplete for GitHub-internal pull request refs.
+
+---
+
+## 6. Decisions Made
+
+| # | Decision | Rationale | Impact | Status |
+|---|---|---|---|---|
+| D-01 | Implement improvements in the user's chosen order: 1 and 2 first, then 3, 4, 5 as separately requested | User approved stepwise | Each improvement was a deliberate step | Confirmed |
+| D-02 | Cleaning is conservative by default: apply only high-confidence removals, keep anything uncertain | Silent loss of meaning is worse than retaining extra text | Output keeps more text than the original tool | Confirmed (user accepted and merged) |
+| D-03 | `--cleaning-mode aggressive` also applies medium-confidence removals | Gives a more thorough option for reviewed mail | Medium removals trigger raw-copy writing by default | Confirmed |
+| D-04 | Raw pre-cleaning copy is `<file>.raw.txt`, not `.md`, written only when needed (`--keep-raw on-warning` default) | `.md` would be indexed twice by ingestion globs; full doubling of storage unnecessary | Raw copies are rare in conservative mode | Confirmed |
+| D-05 | Ad hoc runs (`--start`, `--end`, `--sender`, `--subject` on the CLI) leave `state.json` unchanged unless `--update-state` | A filtered run would otherwise move the shared watermark and cause permanent skips | Behavior change from the original | Confirmed |
+| D-06 | CONFIG-level filters (`SENDER_FILTERS`, `SUBJECT_FILTER`, `DATE_*`) are not "ad hoc" and do update state | They define the recurring job; treating them as ad hoc would stop state ever saving | Changing them on an existing install does not re-scan earlier excluded mail | Confirmed (a change from the initial proposal) |
+| D-07 | Watermark is the scan boundary, never moves backward, held back if any item failed; failed items are not marked processed | Prevents silent loss and allows retry | Failed items are retried every run | Confirmed |
+| D-08 | `sender` frontmatter keeps its old value (SMTP address if known, else display name); added `sender_name`, `sender_smtp_source`, optional `sender_x500` | Avoids breaking existing consumers | Consumers must check `sender_smtp_source` to know if `sender` is an address | Confirmed |
+| D-09 | Property reads use broad `except Exception` but record failures (property name and EntryID) instead of narrowing to `pywintypes.com_error` | Cannot test narrowing on Windows; a wrong narrowing would turn a missing property into a blocking failed item | Visibility without the risk | Confirmed |
+| D-10 | Recipient SMTP resolution is opt-in (`--resolve-recipients`, `RESOLVE_RECIPIENTS`) and cached per run | Cost of one lookup per distinct person | Default exports stay name-only | Confirmed |
+| D-11 | Exit codes: 0 clean, 1 fatal, 2 finished with failures, 3 lock held, 4 time limit; argparse errors exit 1 | Task Scheduler alerting; avoid clash with argparse's default 2 | `main()` returns the code | Confirmed |
+| D-12 | Ad hoc runs do not take the run lock; state-saving runs do | Ad hoc runs do not touch state | Ad hoc and scheduled runs may overlap | Confirmed |
+| D-13 | Module layout stays flat: `outlook_export.py`, `outlook_adapter.py`, `body_cleaning.py`, `ops.py` | Smaller change than a package split; proposed package structure was not done | All four files must sit in the same folder | Confirmed |
+| D-14 | Minimum Python 3.9 (CI runs 3.9 and 3.12) | 3.8 is end-of-life and untested | README/docs say 3.9+ | Tentative (set by the assistant, merged without objection, not discussed) |
+| D-15 | MIT license, holder `Alex Lyakhovich`, year 2026 | User chose MIT and named the holder | `LICENSE` in repo | Confirmed (employer ownership not confirmed) |
+| D-16 | `html2text` is opt-in because it is GPL-3.0-or-later | Keep the default install free of a GPL dependency | Default HTML-only conversion uses the built-in fallback | Confirmed |
+| D-17 | Rewrite history with fixed substitutions and keep the `LICENSE` copyright line | User explicitly requested removal of old real names | All commit SHAs changed | Confirmed |
+| D-18 | Merge pull requests with a merge commit, pinned to the verified head SHA | Keeps one commit per improvement; guards against unreviewed pushes | History has merge commits | Confirmed |
+| D-19 | Fictional example data uses `Taylor Morgan`, `taylor.morgan@example.com`, `Alex Rivera`, `Atlas`, `Example Corp` | Replace real identifiers in docs and tests | Use the same set for new examples | Confirmed |
+
+---
+
+## 7. Technical State
+
+### Architecture
+
+```text
+outlook_export.py   CLI, CONFIG, state handling, Markdown writer, folder loop, main(), run_check()
+   |-- outlook_adapter.py   ONLY module that touches Outlook COM objects; returns plain MailRecord data
+   |-- body_cleaning.py     HTML -> text, cleaning rules, CleaningResult (no Outlook dependency)
+   |-- ops.py               logging, RunLock, Watchdog, manifests, atomic_write_text, exit codes
+```
+
+Execution path: CLI parse and CONFIG validation -> logging setup -> pywin32 check -> `--check` (read-only pre-flight) or `run_export` -> run lock (state-saving runs only) -> watchdog -> load state -> `adapter.connect()` -> per folder: `query_folder` (Sort + Restrict) -> per item: `is_mail_item`, `read_entry_id`, dedupe, `read_envelope`, filters, `read_content`, `get_body_result`, `clean_text`, `write_markdown` -> watermark and ID bookkeeping -> `save_state` (if saving) -> run manifest -> exit code.
+
+### Environment
+
+- **Intended runtime:** Windows, classic Outlook desktop (COM via `pywin32`), Python 3.9+, Task Scheduler in user context.
+- **Session environment:** Linux cloud container, Python 3.13, no Outlook, no Windows. Nothing was run against a real mailbox.
+- **GitHub access in the session:** MCP GitHub tools only (no `gh` CLI). Git over HTTPS worked for pushes. Branch deletion was refused with HTTP 403 (see P-01).
+- **CI:** GitHub Actions, `ubuntu-latest` and `windows-latest`, Python 3.9 and 3.12, plus two jobs without `html2text`.
+
+### Repository
+
+- **Name / URL:** `outlook-To-MD`, `https://github.com/lyakov/outlook-To-MD` (owner `lyakov`)
+- **Local path:** `/home/user/outlook-To-MD`
+- **Branch state at end of session:** `master` is at `db0770d` on the remote (merge of PR #3). The working branch `claude/vigilant-mccarthy-rxubsu` was recreated from `master` and holds exactly one extra commit that adds this handoff file; it was pushed (fast-forward from its earlier tip `16c041d`) and has no pull request. Before that commit, the branch was fully merged and stale.
+- **Commit history (after the rewrite, newest first):** `db0770d` merge of PR #3; `16c041d` html2text opt-in; `516852e` merge of PR #2; `b03dff2` MIT license; `0fcfc82` merge of PR #1; `2f95e23` operations; `c612228` adapter; `8b5dfc6` cleaning pipeline; `79bea6d` write path and sync state; `c457dae` rename; `e3dd607` initial commit.
+- **Important files:** see section 8.
+- **Dependencies:** runtime `pywin32>=306` (Windows only); optional `html2text>=2020.1.16`; dev `pytest>=7`, `pyyaml>=6`.
+
+### Configuration
+
+CONFIG dictionary in `outlook_export.py` (defaults):
+
+| Key | Default |
+|---|---|
+| `OUTPUT_DIR` | `C:\OutlookExport\markdown` |
+| `STATE_FILE` | `C:\OutlookExport\state.json` |
+| `FOLDERS` | `["inbox", "sent"]` |
+| `SENDER_FILTERS` / `SUBJECT_FILTER` | `[]` / `""` |
+| `DATE_START` / `DATE_END` | `None` / `None` |
+| `OVERLAP_BUFFER_MINUTES` | `180` |
+| `DEFAULT_LOOKBACK_DAYS` | `30` |
+| `STRIP_SIGNATURE`, `STRIP_DISCLAIMER`, `STRIP_QUOTED_HEADER`, `STRIP_SIGNATURE_IMAGES`, `STRIP_TRACKING_PIXELS` | all `False` |
+| `CLEANING_MODE` | `"conservative"` |
+| `KEEP_RAW` | `"on-warning"` |
+| `RESOLVE_RECIPIENTS` | `False` |
+| `LOG_DIR` | `C:\OutlookExport\logs` |
+| `LOG_LEVEL` | `"INFO"` |
+| `RUNS_DIR` | `C:\OutlookExport\runs` |
+| `LOCK_FILE` | `C:\OutlookExport\outlook_export.lock` |
+| `RUN_TIMEOUT_MINUTES` | `60` (0 disables) |
+
+Module constants: `CHECK_TIMEOUT_SECONDS = 120`, `LOCK_STALE_MARGIN_MINUTES = 15`, `DEFAULT_LOCK_STALE_MINUTES = 360`, `STATE_VERSION = 2`, `STATE_ID_RETENTION = 1 day`, `__version__ = "0.5.0"`. In `ops.py`: log files rotate at 5 MB with 5 backups, newest 200 manifests kept.
+
+CLI flags: `--start`, `--end` (inclusive of the whole day), `--sender` (repeatable), `--subject`, `--folders`, `--reset-state`, `--update-state`, `--check`, `--version`, `--strip-signature`, `--strip-disclaimer`, `--strip-quoted-header`, `--strip-signature-images`, `--strip-tracking-pixels`, `--strip-all`, `--resolve-recipients`, `--cleaning-mode {conservative,aggressive}`, `--keep-raw {never,on-warning,always}`.
+
+### Data Model / File Format
+
+- **Markdown filename:** `{YYYYMMDD_HHMMSS}_{folder}_{subject-slug}_{entryid8}.md`; optional raw copy has the same stem with `.raw.txt`. `entryid8` is the first 8 hex characters of a SHA-1 of the EntryID. Files written by the original version have no suffix and were not renamed.
+- **Frontmatter fields:** `date`, `folder`, `sender`, `sender_name`, `sender_smtp_source` (`smtp_address` | `message_property` | `exchange_user` | `address_entry_property` | `unresolved`), optional `sender_x500`, `to`, `cc`, `bcc` (display names), optional `recipients` (list of `role`, `name`, `smtp`; only with recipient resolution), `subject`, `conversation_id`, `conversation_topic`, `entry_id`, `attachments` (`filename`, `size_bytes`), `cleaning_applied` (list of `strip_*` option names that changed the text), optional `body_cleaning` (`mode`, `rules_enabled`, `removed_chars`, `removals` with `rule`, `confidence`, `chars`, `sha1`, `preview`, `warnings`, optional `raw_body_file`). The `body_cleaning` block appears only when a text rule (`strip_quoted_header`, `strip_signature`, `strip_disclaimer`) is enabled.
+- **State file:** `state.json` v2 as described in Item 3, plus `state.json.bak` and quarantined `state.json.corrupt-<timestamp>`.
+- **Run manifest:** `RUNS_DIR\<YYYYMMDD_HHMMSS>_<pid>.json` with tool version, arguments, `adhoc`, `state_will_be_saved`, `state_saved`, `status` (`ok`, `completed_with_failures`, `fatal`, `locked`, `timeout`), `exit_code`, duration, per-folder counts and window, `watermark_advanced`, and up to 50 failures (EntryID and reason). Contains no message content.
+- **Logs:** `LOG_DIR\outlook_export.log`; lines carry EntryIDs, property names, counts and error text, never subjects, senders, recipients or bodies (a test enforces this).
+
+### Commands
+
+```bash
+# Pre-flight (run once, interactively, as the user that will run the scheduled task)
+python outlook_export.py --check
+
+# Normal recurring run (what Task Scheduler should run)
+python outlook_export.py
+
+# Ad hoc pull that does not change state
+python outlook_export.py --start 2026-08-11 --end 2026-08-18 --folders inbox --sender morgan
+
+# Ad hoc run that is allowed to save state
+python outlook_export.py --start 2026-08-01 --update-state
+
+# Install
+pip install -r requirements.txt
+pip install -r requirements-html.txt     # optional html2text (GPL-3.0-or-later)
+
+# Tests
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+### Current Implementation Status
+
+- **Works (verified with fakes and CI, no real Outlook):** everything described in section 5.
+- **Partially verified:** CI runs the full test suite on Windows with real `pywin32` installed, which also exercises the Windows process-check code in `ops.pid_alive`; nothing exercises a real Outlook.
+- **Not merged:** this handoff file exists only on the working branch.
+- **Not implemented / not done:** the proposed package split into `outlook_to_md/`; support for folders other than Inbox and Sent Items; attachment content extraction; any real-mailbox run; log shipping or alerting beyond exit codes.
+
+---
+
+## 8. Files and Artifacts
+
+| File / Artifact | Type | Purpose | Current Status | Important Notes |
+|---|---|---|---|---|
+| `outlook_export.py` | Python source | CLI, CONFIG, state, writer, loop, `main()`, `run_check()` | On `master` | About 930 lines; `__version__` 0.5.0 |
+| `outlook_adapter.py` | Python source | All Outlook COM access, `MailRecord`, address resolution | On `master` | Only module allowed to use COM names |
+| `body_cleaning.py` | Python source | HTML conversion and cleaning rules | On `master` | No Outlook dependency |
+| `ops.py` | Python source | Logging, `RunLock`, `Watchdog`, manifests, exit codes | On `master` | |
+| `tests/conftest.py` | Test support | Isolates output/state/log/runs/lock paths per test | On `master` | Autouse fixture |
+| `tests/fakes.py` | Test support | Fake Outlook objects (`FakeMailItem`, `FakeNamespace`, ...) | On `master` | Extend for new Outlook scenarios |
+| `tests/test_cleaning.py` | Tests | Original 8 cleaning tests | On `master` | Uses sanitized example names |
+| `tests/test_cleaning_pipeline.py` | Tests | False-positive regressions, removals, export integration | On `master` | |
+| `tests/test_export_integrity.py` | Tests | Filenames, YAML validity, body failures, atomic writes | On `master` | |
+| `tests/test_state_sync.py` | Tests | State, watermark, ad hoc runs, date bounds | On `master` | |
+| `tests/test_adapter.py` | Tests | Sender/recipient resolution, boundary enforcement | On `master` | Includes AST check that only the adapter uses COM names |
+| `tests/test_operations.py` | Tests | Logging, lock, watchdog, manifests, exit codes, `--check`, packaging, license, html2text opt-in | On `master` | |
+| `requirements.txt` | Config | Runtime dependency (`pywin32` on Windows) | On `master` | No `html2text` by design |
+| `requirements-html.txt` | Config | Opt-in `html2text` | On `master` | Comment states GPL-3.0-or-later |
+| `requirements-dev.txt` | Config | Dev/test dependencies including `html2text` | On `master` | |
+| `pyproject.toml` | Config | Metadata, version 0.5.0, `requires-python >=3.9`, extras `html` and `dev`, MIT license | On `master` | A test keeps it consistent with other files |
+| `.github/workflows/ci.yml` | CI | Matrix test run | On `master` | Includes the two without-`html2text` jobs |
+| `LICENSE` | License | MIT, holder `Alex Lyakhovich`, 2026 | On `master` | Holder line intentionally unchanged by the history rewrite |
+| `README.md`, `docs/admin_manual.md`, `docs/user_manual.md` | Documentation | Usage, configuration, operations, security, troubleshooting | On `master` | Admin manual states version 1.5 (tool version 0.5.0) |
+| `.gitignore` | Config | Ignores generated output, state, logs, locks, raw copies | On `master` | |
+| `SESSION_HANDOFF_2026-10-06.md` | Handoff record | This file | Committed on branch `claude/vigilant-mccarthy-rxubsu` only; not on `master`; no PR | Intentionally omits the removed names |
+| `original-history.bundle` | Git bundle | Backup of the pre-rewrite history | Exists only in the session's scratch area (`/tmp/claude-0/-home-user-outlook-To-MD/ef5cf384-9c17-566c-87c8-4b7959fafd20/scratchpad/`) | Ephemeral; contains the removed names; the next session cannot rely on it |
+
+---
+
+## 9. Important Content From Files or Artifacts
+
+### `outlook_export.py`
+
+**Purpose:** entry point and orchestration.
+**Important contents:** CONFIG dictionary; `load_state`/`save_state` with quarantine and `.bak`; `is_adhoc_run`; `resolve_date_bounds` (`--end` inclusive); `export_item` (reads through the adapter, filters, cleans, writes); `process_folder` (counters, watermark rules, `failures` details); `validate_config`; `lock_stale_seconds`; `run_check`; `main(argv=None)` returns an exit code; `run_export` handles lock, watchdog, state and manifest.
+**Decisions or facts derived from it:** see D-05 to D-07, D-11, D-12.
+**What the next AI may need to inspect directly:** `process_folder` for exact counter keys (`written`, `dupes_skipped`, `filtered_out`, `filtered_unresolved_sender`, `non_mail_skipped`, `failed`, `failures`, `window`, `watermark_advanced`).
+
+### `outlook_adapter.py`
+
+**Purpose:** isolate Outlook.
+**Important contents:** constants (`OUTLOOK_FOLDER_IDS` inbox 6, sent 5; `OL_MAIL_ITEM_CLASS` 43; recipient types To 1, CC 2, BCC 3; MAPI property tags `0x5D01001F` sender SMTP on the message, `0x39FE001E` SMTP on an address entry, `0x7FFE000B` attachment hidden, `0x3712001E` attachment Content-ID); `resolve_sender`, `resolve_recipient_smtp`, `read_recipients`, `read_body` (HTML read only when plain body is empty), `read_attachments`, `read_envelope`, `read_content`, `query_folder`, `preflight`, `connect`.
+**What the next AI may need to inspect directly:** the two property tags and `_SMTP_RE` validation, which are the parts most likely to need adjusting after real Exchange testing.
+
+### `body_cleaning.py`
+
+**Purpose:** HTML conversion and cleaning.
+**Important contents:** `Removal`, `CleaningResult` (`review_recommended`), rules `find_quoted_thread`, `find_signature`, `find_disclaimer`; `clean_text(text, options, mode, subject)`; `html_to_text`; `HAVE_HTML2TEXT`. Quoted-thread logic: markers are Original Message lines, header blocks (From plus at least two more header lines, several languages), and `On ... wrote:` style attributions (several languages); forwards are retained (subject starting `FW:`, `Fwd:`, `WG:`, `TR:`, `RV:`, `ENC:`, or a "Forwarded message" line); bottom-posted or inline replies are retained; quote with no new text above is retained. Signature logic: sign-off line or `--` or mobile footer, high confidence only if at most 8 non-blank lines follow and none reads like prose (`SIG_MAX_LINES_HIGH = 8`, medium up to 15 lines and at most one prose line). Disclaimer logic: paragraph with at least 2 keyword hits and at least 12 words; high only if at the very end and containing a boilerplate phrase.
+**Decisions or facts derived from it:** D-02, D-03, D-04.
+**What the next AI may need to inspect directly:** the constants and marker lists, which are the place to add organization-specific wording.
+
+### `ops.py`
+
+**Purpose:** unattended-run plumbing.
+**Important contents:** `EXIT_OK/FATAL/FAILURES/LOCKED/TIMEOUT` = 0/1/2/3/4; `RunLock` (O_CREAT|O_EXCL, stale when the process is gone on the same host or older than the stale limit, release only removes its own lock); `Watchdog` and `hard_exit` (`os._exit`); `setup_logging`/`teardown_logging`; `write_manifest`; `atomic_write_text`; `pid_alive` (ctypes path on Windows).
+**What the next AI may need to inspect directly:** `pid_alive` on a real Windows machine (it errs toward "alive" when unsure).
+
+### `docs/admin_manual.md`
+
+**Purpose:** administrator reference.
+**Important contents:** installation, configuration table, CLI table, output structure and sender/recipient fields (section 5.1), cleaning behavior (section 6), sync behavior (section 7), scheduling and unattended operation (section 8: Task Scheduler steps, exit codes, logs, manifests, lock, time limit), security, limitations, troubleshooting.
+**What the next AI may need to inspect directly:** all of it before editing behavior, because docs and code are meant to stay in sync.
+
+### `.github/workflows/ci.yml`
+
+**Purpose:** CI matrix. Windows and Ubuntu, Python 3.9 and 3.12 with `html2text`, plus Ubuntu and Windows Python 3.12 without it (`include` entries). Includes a step that asserts `html2text` presence matches the job.
+
+---
+
+## 10. Requirements
+
+### Functional Requirements
+
+- FR-01: Export Inbox and Sent Items to one Markdown file per message with YAML frontmatter.
+- FR-02: Incremental sync using a persisted watermark with EntryID deduplication and an overlap window.
+- FR-03: Filters for date range, sender and subject; composable CLI flags.
+- FR-04: Optional cleaning of quoted threads, signatures, disclaimers, inline signature images and tracking pixels, with an audit trail.
+- FR-05: Resolve sender SMTP addresses through Exchange with defensive fallbacks.
+- FR-06: Safe to run repeatedly and unattended, with visible failures and automatic retry of failed items.
+
+### Non-Functional Requirements
+
+- **Reliability and data integrity:** no silent loss of messages or body content; failed items retried; atomic writes.
+- **Auditability:** every removal recorded; exports are processed representations, not forensic copies.
+- **Maintainability and testability:** Outlook isolated so most logic runs on any platform; tests use fakes.
+- **Security and privacy:** logs and manifests contain no message content; no mailbox content or state files committed.
+- **Compatibility:** Windows with classic Outlook; Python 3.9+ (tentative).
+- **Dependencies:** no unnecessary frameworks; a GPL package must not be a default install.
+
+### User Preferences
+
+From the user's standing configuration: Senior IT Project Manager; wants structured responses (headings, tables), an executive summary first for complex topics, explicit risks, trade-offs, and 2 to 3 options with a recommendation when asked for one; mid-to-senior technical depth with attention to governance and change management; targeted clarifying questions before deep analysis when requirements are ambiguous; professional, direct tone; no emojis; avoid the words "leverage", "optimize", "innovative", "transform", "seamless"; replace em dashes with a period or comma. Observed working pattern in this session: the user gives one explicit instruction at a time ("Start Improvement N", "Open a pull request", "subscribe to the PR", "merge the PR") and expects the assistant to wait for each.
+
+---
+
+## 11. Constraints
+
+- **No real Outlook in the session environment:** all Outlook behavior was tested against fakes. Practical effect: the Windows validation list in section 18 is mandatory before trusting the tool.
+- **GitHub access limits:** the session could create and merge pull requests and push branches, but a branch deletion over Git returned HTTP 403, and the GitHub tool set has no branch deletion. Practical effect: the stale remote branch must be deleted by the user.
+- **GitHub keeps pull request refs:** the old commits behind `refs/pull/1/head` and `refs/pull/2/head` cannot be changed by the assistant.
+- **Outlook security prompt:** programmatic access may trigger a dialog that blocks COM calls; an unattended task would hang without the watchdog. Practical effect: run `--check` interactively first and confirm organizational trust settings.
+- **Task Scheduler:** must run in the user's logged-on context because Outlook automation is interactive-session dependent.
+- **Licensing:** `html2text` is GPL-3.0-or-later; an organization may restrict its use.
+
+---
+
+## 12. Findings and Analysis
+
+### Finding F-01: Filename collisions silently overwrote messages
+**Finding:** the original filename was `timestamp(seconds)_folder_slug.md` with no unique component, and every EntryID was marked processed after writing.
+**Evidence:** `write_markdown` in the original `outlook_export.py`; two messages with the same second and subject produce one file.
+**Why it matters:** permanent silent loss, no retry.
+**Confidence:** High.
+
+### Finding F-02: Unreadable bodies were exported as empty files and marked processed
+**Finding:** `get_body_text` swallowed exceptions and returned an empty string.
+**Evidence:** `except Exception: pass` blocks; `process_folder` marked the entry processed regardless.
+**Why it matters:** permanent silent loss.
+**Confidence:** High.
+
+### Finding F-03: Invalid YAML for some subjects
+**Finding:** `yaml_escape` escaped only double quotes. A backslash or newline in a subject produced invalid YAML.
+**Evidence:** probe of the original function with a subject containing a backslash, quotes and a newline.
+**Confidence:** High.
+
+### Finding F-04: BCC recipients landed in `cc`
+**Finding:** `r.Type == 1` went to To, everything else to CC.
+**Confidence:** High.
+
+### Finding F-05: Ad hoc runs corrupted the sync baseline; docs contradicted code
+**Finding:** the manual said `--start` does not update `state.json`, but the code always saved state and set the watermark to the newest written message, possibly backward, with filtered-only data.
+**Why it matters:** a `--sender` run could advance the baseline past unexported mail from other senders.
+**Confidence:** High (code reading).
+
+### Finding F-06: Original cleaning truncated to end-of-message on the first pattern match
+**Finding:** probes of the original `clean_body` with all three text options: a message beginning with `Thanks,` followed by content became empty; a bottom-posted reply became empty; a forward with a four-line header kept content but one with a different header layout lost it; a lone `--` separator and an underscore rule cut the body; a keyword-dense legal paragraph in the middle was removed.
+**Why it matters:** silent loss of meaningful content when cleaning is on.
+**Confidence:** High (observed outputs).
+
+### Finding F-07: Exchange senders became display names
+**Finding:** `SenderEmailAddress` for Exchange senders is an X500 path with no `@`, so the original code fell through to the display name, which also broke address-based sender filters.
+**Confidence:** High for the code path; frequency in a real tenant is Unknown.
+
+### Finding F-08: Date-handling defects
+**Finding:** `--end YYYY-MM-DD` resolved to midnight at the start of that day, excluding the whole day; the Restrict string used `%H:%M %p`, producing values like `14:30 PM`.
+**Confidence:** High for `--end`; Medium for the Restrict string (Outlook's parsing is unverified).
+
+### Finding F-09: Other defects
+**Finding:** `processed_ids` was trimmed with `list(set)[-2000:]` (arbitrary eviction); a 10-minute overlap misses late-syncing cached-mode mail; no per-item error isolation; non-atomic state writes; no logging, exit codes, lock or timeout.
+**Confidence:** High.
+
+### Finding F-10: html2text is GPL-3.0-or-later
+**Finding:** confirmed from the installed package's metadata (`License-Expression: GPL-3.0-or-later`) and its COPYING file.
+**Confidence:** High.
+
+### Finding F-11: A history rewrite cannot fully purge GitHub
+**Finding:** GitHub holds pull request refs for merged pull requests.
+**Evidence:** `git ls-remote origin` listed `refs/pull/1/head` and `refs/pull/2/head` at the old commits after the rewrite.
+**Confidence:** High for the refs; the visible-diff consequence is inferred, not viewed.
+
+---
+
+## 13. Problems Encountered
+
+### Problem P-01: Remote branch deletion refused
+**Description:** `git push origin --delete claude/vigilant-mccarthy-rxubsu` failed twice.
+**Observed symptoms:** `HTTP 403`, `RPC failed`, "remote end hung up unexpectedly", while a push of normal commits worked. The proxy status showed no relay failures.
+**Likely cause:** the session's Git credentials lack permission to delete branches. Not confirmed.
+**Confirmed cause, if known:** Unknown beyond the 403.
+**Attempts made:** one retry; read the access documentation (suggests reconnecting GitHub or adjusting app permissions).
+**Current status:** unresolved. The branch was fully merged and harmless when this failed; it now also carries the handoff file commit.
+**Recommended next diagnostic step:** the user deletes it from the GitHub pull request page or from their own clone.
+
+### Problem P-02: Stop-hook warning about an unpushed commit
+**Description:** a hook reported one unpushed commit on the working branch.
+**Likely cause (confirmed):** a `git pull origin master` while still on the working branch fast-forwarded it to GitHub's merge commit, so the local branch was one commit ahead of its remote.
+**Attempts made:** switched to `master` and reset the local branch ref to its remote tip; no push was needed.
+**Current status:** resolved. Lesson: do not pull `master` into the working branch after a merge; check out `master` instead.
+
+### Problem P-03: Old commits still reachable on GitHub
+**Description:** see F-11.
+**Current status:** unresolved by design (outside the assistant's reach).
+**Recommended next diagnostic step:** the user decides between a GitHub Support sensitive-data removal request or recreating the repository.
+
+### Problem P-04: A pull request creation failed once because of a mistyped owner name
+**Description:** the first attempt used `lyakhov` instead of `lyakov` and was refused as an unconfigured repository.
+**Current status:** resolved; the correct owner is `lyakov`.
+
+---
+
+## 14. Open Questions
+
+- **Q-01:** Does an employer or other party own this code or need to approve the MIT license?
+  - Why it matters: copyright ownership determines who may license it.
+  - Who may know: the user.
+  - Current assumption: none; the user named themselves as holder.
+- **Q-02:** Should the old commits retained behind pull requests #1 and #2 be removed (GitHub Support request or repository recreation)?
+  - Why it matters: the real names remain reachable.
+  - Who may know: the user.
+  - Current assumption: not decided.
+- **Q-03:** How do the exports behave on the real mailbox (date filter parsing, `ReceivedTime` timezone label, sender resolution rate, security prompt)?
+  - Why it matters: these were never exercised.
+  - Who may know: the user, after running on Windows.
+  - Current assumption: the code is correct on the points listed in section 18.
+- **Q-04:** Is Python 3.8 support needed?
+  - Why it matters: the minimum was changed to 3.9 without discussion.
+  - Current assumption: not needed.
+- **Q-05:** Should commit authorship metadata (the user's own name and email addresses) be altered?
+  - Why it matters: only relevant if the repository becomes public.
+  - Current assumption: no; it was left unchanged because it is the owner's identity.
+- **Q-06:** What cadence and scope will the scheduled task use (folders, filters, cleaning flags)?
+  - Current assumption: default recurring run with no flags and cleaning off.
+
+---
+
+## 15. Risks
+
+| ID | Risk | Likelihood | Impact | Mitigation / Next Action |
+|---|---|---|---|---|
+| R-01 | Outlook date filter string (`%m/%d/%Y %I:%M %p`) parsed differently under a non-US regional setting, missing mail | Medium | High | Test on the target machine across a known date range; compare counts with Outlook |
+| R-02 | `ReceivedTime` from `pywin32` carries a misleading timezone label; code strips it | Medium | Medium | Verify a few messages' times against Outlook |
+| R-03 | The two MAPI properties for sender resolution behave differently on the real Exchange tenant; many senders stay `unresolved` | Medium | Medium | Run a sample, review `sender_smtp_source` counts and `filtered_unresolved_sender` |
+| R-04 | Cleaning heuristics delete or retain the wrong text on real mail | Medium | High if enabled unattended | Keep cleaning off in the scheduled task until validated on a sample; use `--keep-raw always` during a pilot |
+| R-05 | Outlook security prompt blocks the scheduled task | Medium | High | `--check` interactively; confirm Trust Center and policy; watchdog stops hung runs (exit 4) |
+| R-06 | Watchdog or lock behaves differently on real Windows (process check via ctypes) | Low | Medium | Test overlapping runs and a killed run on Windows |
+| R-07 | Old real names remain reachable on GitHub via pull request refs | High | Medium (depends on audience) | Decision on Q-02 |
+| R-08 | Ownership or policy blocks the MIT license | Unknown | High | Resolve Q-01 before any public release |
+| R-09 | Existing clones of the old history diverge after the force-push | Medium | Low | Re-clone any other copy |
+| R-10 | `html2text` GPL question if the project is redistributed with it | Low | Medium | It is opt-in and unbundled; keep it that way |
+| R-11 | Only Inbox and Sent Items are supported; custom folders, shared mailboxes and archives are out of scope | Certain | Medium | State clearly to users; extend the adapter if needed |
+| R-12 | A timed-out run loses in-memory progress (state saved only at run end) | Medium | Low | The next run repeats work idempotently; consider periodic state saves later |
+
+---
+
+## 16. Outstanding Work
+
+### Immediate Next Actions
+
+1. Ask the user to run the Windows validation (section 17, steps 1 to 6) and report results.
+2. Ask the user what to do with the working branch `claude/vigilant-mccarthy-rxubsu`: it now holds only the handoff file. Options: keep it as the record's home, merge it through a pull request (only if the user asks), or delete the branch (branch deletion over Git was refused with HTTP 403 in this session, so the user would use the GitHub interface).
+3. Get answers to Q-01 and Q-02.
+
+### Later Actions
+
+- Fix whatever the Windows validation reveals (date filter, timezone handling, sender resolution, prompt handling).
+- Pilot the cleaning rules on real mail with `--cleaning-mode conservative --keep-raw always`, review warnings and raw copies, then decide whether to enable `--strip-*` in the scheduled task.
+- Configure Task Scheduler as described in `docs/admin_manual.md` section 8 (alert on non-zero exit codes; "Do not start a new instance").
+- Update the manual version and a changelog if behavior changes.
+
+### Optional Improvements (discussed, not required)
+
+- Periodic state saves during long runs (R-12).
+- Package split into `outlook_to_md/` modules (proposed target architecture, deliberately not done).
+- Folders beyond Inbox and Sent Items; attachment content extraction (explicitly out of scope and a separate security decision).
+- Central log shipping or alerting.
+- Handling forwards that have an edited subject and no "Forwarded message" line (documented limitation in the admin manual, section 6.3).
+
+---
+
+## 17. Recommended Next-Step Sequence
+
+1. Confirm with the user whether the tool has been run on Windows and obtain the `--check` output and any run manifest from `RUNS_DIR`.
+2. On Windows, run `python outlook_export.py --check` as the scheduled-task user; approve any Outlook prompt; confirm folder counts look right.
+3. Run `python outlook_export.py --start <date> --end <date> --folders inbox` over a small known range (ad hoc, so state is untouched). Compare the exported file count with Outlook for the same range, including a message late in the end day (checks R-01 and `--end` inclusivity).
+4. Inspect several files: `date` values against Outlook (R-02), `sender` and `sender_smtp_source` for internal Exchange senders (R-03), `bcc` on sent mail, and YAML validity with a parser.
+5. Run a normal `python outlook_export.py` (state-saving), then a second run; confirm the second run writes nothing new and the manifest shows `watermark_advanced: true`.
+6. Optionally pilot cleaning on a sample: `--strip-all --keep-raw always`, review `body_cleaning.warnings` and `.raw.txt` files.
+7. Patch `outlook_adapter.py` or `outlook_export.py` for any observed discrepancy, add fake-based regression tests in `tests/fakes.py` and the matching test file, run `python -m pytest -q` with and without `html2text`, and push a branch.
+8. Ask the user before opening a pull request, before merging, and before any history or remote-branch operation.
+9. Update `docs/admin_manual.md` and the README for any behavior change.
+
+---
+
+## 18. Validation and Testing
+
+### Tests already performed
+
+- **Local:** 209 tests pass with `html2text` installed; 208 pass and 1 is skipped without it (the skipped test requires the package).
+- **CI:** all jobs passed on pull requests #1, #2 and #3, including Windows with real `pywin32` and the without-`html2text` jobs.
+- **Mutation checks:** for each improvement, the code was deliberately broken in several ways and the tests confirmed to fail (for example: dropping the unresolved-filter counter, disabling the recipient cache, treating a dead PID as alive, removing the token check on lock release, returning exit 0 on failures, letting `--check` quarantine a corrupt state file, making ad hoc runs take the lock). One mutation (removing a guard already covered by a surrounding `try/except`) survived because it was behaviorally equivalent.
+- **History rewrite verification:** see Item 10.
+- **Performance probe:** cleaning a 2.4 MB body took about 0.3 seconds.
+
+### Tests still required (need a Windows machine with Outlook)
+
+- Date window correctness for a known range, including the whole end day and a non-US regional setting.
+- Timezone label on `ReceivedTime` values.
+- Sender resolution on internal Exchange mail, including a departed user, and the rate of `unresolved`.
+- `--resolve-recipients` speed and correctness on a small range.
+- Security-prompt behavior and the watchdog (exit code 4, manifest status `timeout`, lock released).
+- Overlapping scheduled runs (exit code 3) and recovery from a killed run (lock taken over).
+- Cleaning quality on real messages (replies, forwards, signatures, disclaimers, non-English mail).
+
+### Acceptance criteria
+
+- **Explicit (from the user's prompt and decisions):** no silent content loss; deterministic and auditable cleaning with conservative handling of uncertainty; incremental sync reliability; testability off Windows.
+- **Inferred (label as such):** a clean `--check`; consecutive runs produce no duplicates; failed items appear in the manifest and are retried; exit codes are usable for Task Scheduler alerting.
+
+---
+
+## 19. Important Exact Values
+
+- Repository: `lyakov/outlook-To-MD` (`https://github.com/lyakov/outlook-To-MD`); local path `/home/user/outlook-To-MD`
+- Default branch: `master`; local `master` at `db0770d`
+- Working branch: `claude/vigilant-mccarthy-rxubsu`, `master` plus one commit that adds this file (its earlier tip `16c041d` is an ancestor of `master`)
+- Pull requests: #1 (hardening, merged), #2 (MIT license, merged), #3 (html2text opt-in, merged)
+- Old GitHub refs still holding the pre-rewrite commits: `refs/pull/1/head`, `refs/pull/2/head`
+- Tool version: `0.5.0` (`__version__` in `outlook_export.py`, `version` in `pyproject.toml`; a test keeps them equal)
+- Python: `>=3.9`; CI matrix 3.9 and 3.12
+- State file version: `2`; default state path `C:\OutlookExport\state.json`
+- Output filename pattern: `{YYYYMMDD_HHMMSS}_{folder}_{slug}_{entryid8}.md`
+- Raw copy suffix: `.raw.txt`
+- Overlap default: `OVERLAP_BUFFER_MINUTES = 180`; lookback `DEFAULT_LOOKBACK_DAYS = 30`; run timeout `RUN_TIMEOUT_MINUTES = 60`; check timeout 120 s; lock stale margin 15 min
+- Exit codes: 0 clean, 1 fatal, 2 finished with failures, 3 lock held, 4 time limit
+- MAPI tags: `http://schemas.microsoft.com/mapi/proptag/0x5D01001F` (sender SMTP on message), `.../0x39FE001E` (SMTP on address entry), `.../0x7FFE000B` (attachment hidden), `.../0x3712001E` (attachment Content-ID)
+- Outlook constants: Inbox folder 6, Sent Items 5, MailItem class 43, recipient types To 1 / CC 2 / BCC 3
+- License: MIT, `Copyright (c) 2026 Alex Lyakhovich`
+- Fictional example identities: `Taylor Morgan`, `taylor.morgan@example.com`, `Alex Rivera`, `Atlas`, `Example Corp`
+- Dependency licensing: `html2text` GPL-3.0-or-later (opt-in); `pywin32` required on Windows
+
+---
+
+## 20. Terminology and Naming
+
+| Term | Meaning |
+|---|---|
+| EntryID | Outlook's per-item identifier; used for deduplication and the filename hash. It can change if an item moves folders. |
+| Watermark | Per-folder timestamp up to which a scan finished with no failures; stored in `state.json`. |
+| Overlap window | Minutes subtracted from the watermark on the next run to catch late-arriving mail. |
+| Ad hoc run | A run narrowed on the command line (`--start`, `--end`, `--sender`, `--subject`); does not save state unless `--update-state`. |
+| X500 | Exchange legacy distinguished name (`/O=...`) that appears instead of an SMTP address for Exchange senders. |
+| `sender_smtp_source` | Frontmatter field naming how the sender address was found, or `unresolved`. |
+| Conservative / aggressive | Cleaning modes: high-confidence only / high and medium. |
+| Raw copy | `<file>.raw.txt` containing the body before cleaning. |
+| Manifest | One JSON file per run in `RUNS_DIR`. |
+| Adapter | `outlook_adapter.py`, the sole module that touches Outlook COM objects. |
+| `MailRecord` | Plain-data representation of one message returned by the adapter. |
+| History rewrite | The `git filter-repo` operation that changed all commit SHAs to remove real names. |
+
+---
+
+## 21. Superseded or Rejected Approaches
+
+**Approach:** truncate the body from the first signature, quote or disclaimer match to the end of the message (the original cleaning design).
+**Why it was considered:** simple regexes.
+**Why superseded:** deleted content in realistic cases (F-06).
+**Do not reintroduce unless:** a replacement preserves the "propose, then decide, with confidence and audit" structure.
+
+**Approach:** make `sender` null for unresolved senders.
+**Why considered:** cleaner data for consumers.
+**Why rejected:** breaks existing consumers; `sender_smtp_source` carries the information instead.
+**Do not reintroduce unless:** the user agrees to a breaking schema change.
+
+**Approach:** treat CONFIG-level filters as ad hoc (no state saving).
+**Why rejected:** a permanently filtered recurring job would never save state.
+**Do not reintroduce unless:** a separate state file per filter set is added.
+
+**Approach:** narrow property-read exceptions to `pywintypes.com_error`.
+**Why rejected:** cannot be validated off-Windows; risks making recoverable failures block the watermark (D-09).
+**Do not reintroduce unless:** validated on a real machine.
+
+**Approach:** save raw copies as `message.raw.md` for every message.
+**Why rejected:** double indexing and storage; replaced by `.raw.txt` only when needed.
+
+**Approach:** keep `html2text` as a default dependency.
+**Why superseded:** GPL-3.0-or-later; made opt-in (D-16).
+
+**Approach:** split into an `outlook_to_md/` package.
+**Why not done:** larger change than needed; flat modules chosen (D-13).
+**Do not reintroduce unless:** the project grows enough to justify it.
+
+**Approach:** squash-merge pull requests.
+**Why not used:** merge commits keep one commit per improvement (D-18).
+
+---
+
+## 22. User Instructions for Continuing Work
+
+- Do **not** open a pull request unless the user asks. Do **not** merge unless the user asks. In this session the user issued each of these separately.
+- After a pull request is merged: unsubscribe from its activity and cancel any pending check-in reminder.
+- Branch naming: develop on the designated working branch name `claude/vigilant-mccarthy-rxubsu`; since its pull requests are merged, restart it from the latest `master` for follow-up work instead of stacking commits on merged history (`git fetch origin master && git checkout -B claude/vigilant-mccarthy-rxubsu origin/master`). The remote branch currently holds `master` plus a single commit that adds this handoff file; to start fresh work, base the new work on `master` (use a new branch name, or reset this branch only if the user agrees to drop the handoff commit).
+- Pull request bodies and commit messages carry the environment's attribution lines (a `Co-Authored-By` trailer and a "Generated with Claude Code" footer). Follow the instructions in the new environment for exact wording.
+- Use the fictional example identities from section 19 for any new examples. Never write the original real names into tracked files.
+- Respect the user's style preferences from section 10 (structured, direct, no emojis, no em dashes, avoid the listed words).
+- Treat destructive or outward actions (force-push, history changes, deletions) as requiring the user's explicit instruction.
+
+---
+
+## 23. Information the Next AI Must Not Assume
+
+- The next AI may not have access to the repository files, the scratch-area backup bundle, or the session's tools.
+- The repository may have changed since `db0770d`; run `git fetch` and inspect before editing.
+- Nothing has been run against a real Outlook mailbox. Do not describe Outlook, Exchange or Task Scheduler behavior as verified.
+- The cleaning rules have only been tested on constructed samples.
+- The MIT license's ownership has not been confirmed (Q-01).
+- Old commits containing the removed names may still be reachable on GitHub (Q-02).
+- Any other clone made before the history rewrite has diverged history; do not push it.
+- The working branch `claude/vigilant-mccarthy-rxubsu` has not been deleted and now carries the handoff file commit; it is not merged.
+- Credentials, tokens and the owner's email addresses are intentionally not recorded here.
+- The manual's version number (1.5) and the tool version (0.5.0) are not the same thing.
+
+---
+
+## 24. Continuation Prompt for the Next AI
+
+> You are continuing work on **outlook-To-MD** (`github.com/lyakov/outlook-To-MD`), a Python tool that exports Microsoft Outlook Inbox and Sent Items to Markdown files with YAML frontmatter for LLM ingestion, intended to run unattended through Windows Task Scheduler.
+>
+> Read the entire Session Handoff Record before taking action.
+>
+> The current objective is to get the tool validated on a real Windows machine with Outlook and, if the user approves, ready for scheduled use.
+>
+> The work currently stands at: all five approved improvements, an MIT license and the opt-in `html2text` change are merged to `master` (local `master` was at `db0770d`), 209 tests pass locally and CI is green on Windows and Linux, but nothing has ever been run against real Outlook or Exchange.
+>
+> Your immediate task is to ask the user whether `python outlook_export.py --check` and a manual run have been done, collect the outputs (console output, `RUNS_DIR` manifests, a few exported files), and follow the "Recommended Next-Step Sequence" in section 17 to fix any discrepancies.
+>
+> Preserve the following confirmed decisions: cleaning is conservative by default; ad hoc CLI runs do not change `state.json` unless `--update-state`; `sender` keeps its old meaning and `sender_smtp_source` explains it; all Outlook access stays in `outlook_adapter.py`; `html2text` stays opt-in; exit codes are 0 clean, 1 fatal, 2 finished with failures, 3 lock held, 4 time limit; do not add original real names back into any tracked file; use merge commits and pin the head SHA when merging.
+>
+> Do not assume: that any Outlook, Exchange, regional-setting or Task Scheduler behavior is verified; that the license ownership is confirmed; that the old commits behind pull requests #1 and #2 are gone from GitHub; that the working branch `claude/vigilant-mccarthy-rxubsu` has been deleted or merged (it carries only this handoff file); or that you have the original session's files or tools.
+>
+> Before making major changes, verify: the current state of `master` with `git fetch` and `git log`; the Windows results from the user; and that tests pass with and without `html2text` (`python -m pytest -q`).
+>
+> Do not open a pull request, merge, force-push, delete a branch or rewrite history unless the user explicitly asks. Start new work from a fresh branch off `master`.
+>
+> Continue from the "Recommended Next-Step Sequence" unless the user gives different instructions.
