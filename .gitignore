@@ -17,3 +17,7 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+*.log
+*.lock
+runs/
+logs/

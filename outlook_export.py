@@ -10,11 +10,13 @@ Supports incremental/recurring runs via a persisted watermark state file.
 REQUIREMENTS
     - Windows OS with Outlook desktop client installed and configured
     - pip install pywin32
-    - Optional: pip install html2text   (improves HTML->text fallback quality)
-    - outlook_adapter.py (all Outlook access) and body_cleaning.py (text cleaning) must sit
-      in the same folder as this script
+    - Optional: html2text   (improves HTML->text quality; included in requirements.txt)
+    - outlook_adapter.py (all Outlook access), body_cleaning.py (text cleaning) and ops.py
+      (logging, lock, time limit, run manifest) must sit in the same folder as this script
+    - pip install -r requirements.txt
 
 USAGE
+    python outlook_export.py --check        (once, interactively: verifies Outlook access and paths)
     python outlook_export.py
     python outlook_export.py --start 2026-08-01 --end 2026-08-18
     python outlook_export.py --sender morgan --subject Atlas
@@ -54,7 +56,11 @@ NOTES
       "ad hoc": they export files but do NOT change state.json unless --update-state is given.
     - A message that cannot be exported (e.g. unreadable body) is logged, left out of state, and
       retried on the next run; the watermark is held back until the folder scans cleanly.
-      The exit code is 2 when any item or folder failed, 1 for fatal errors, 0 otherwise.
+    - Exit codes: 0 clean; 1 fatal (bad arguments/CONFIG, unreadable state, Outlook
+      unavailable); 2 finished but some item or folder failed; 3 another run holds the
+      lock; 4 the run exceeded RUN_TIMEOUT_MINUTES and was stopped.
+    - Logs go to LOG_DIR (rotating) and the console; each run writes a JSON manifest to
+      RUNS_DIR. Neither contains message content.
     - This script must be run on a Windows machine with Outlook configured.
       It will not run in a Linux sandbox or without Outlook installed.
     - Cleaning options use heuristics, not a parser. In the default conservative mode
@@ -76,13 +82,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
+import ops
 import outlook_adapter as adapter
+from ops import EXIT_FAILURES, EXIT_FATAL, EXIT_LOCKED, EXIT_OK, EXIT_TIMEOUT, atomic_write_text
 from outlook_adapter import ReadOptions
 from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import these from here)
     DEFAULT_MODE, MODES, CleaningResult, clean_body, clean_text, html_to_text,
     strip_disclaimer_block, strip_quoted_header_block, strip_signature_block,
     strip_tracking_pixels_html,
 )
+
+__version__ = "0.5.0"
 
 log = logging.getLogger("outlook_export")
 
@@ -116,7 +126,18 @@ CONFIG = {
     # Recipients are exported as display names. True also resolves each to an SMTP address
     # (one extra Outlook lookup per distinct person per run) and adds a `recipients` list to the frontmatter.
     "RESOLVE_RECIPIENTS": False,
+
+    # Unattended-run support (see docs/admin_manual.md section 8)
+    "LOG_DIR": r"C:\OutlookExport\logs",                   # rotating outlook_export.log (5 x 5 MB)
+    "LOG_LEVEL": "INFO",                                    # DEBUG | INFO | WARNING | ERROR
+    "RUNS_DIR": r"C:\OutlookExport\runs",                  # one JSON manifest per run (last 200 kept)
+    "LOCK_FILE": r"C:\OutlookExport\outlook_export.lock",  # prevents overlapping runs that save state
+    "RUN_TIMEOUT_MINUTES": 60,                              # stop a hung run (e.g. Outlook security prompt); 0 = no limit
 }
+
+CHECK_TIMEOUT_SECONDS = 120   # limit for --check
+LOCK_STALE_MARGIN_MINUTES = 15
+DEFAULT_LOCK_STALE_MINUTES = 360   # when RUN_TIMEOUT_MINUTES is 0
 
 KEEP_RAW_CHOICES = ("never", "on-warning", "always")
 
@@ -174,48 +195,32 @@ def _upgrade_state(raw):
     return {"version": STATE_VERSION, "watermarks": dict(watermarks), "processed_ids": upgraded}
 
 
-def load_state(state_file):
+def load_state(state_file, quarantine=True):
     """Returns the saved state, or a fresh state if no file exists. A corrupt file is moved
     aside (state.json.corrupt-<timestamp>) and StateError is raised: silently restarting from a
-    30-day lookback could re-export or, worse, hide what had been processed."""
+    30-day lookback could re-export or, worse, hide what had been processed. With
+    quarantine=False (read-only checks) the file is left where it is."""
     if not os.path.exists(state_file):
         return new_state()
     try:
         with open(state_file, "r", encoding="utf-8") as f:
             return _upgrade_state(json.load(f))
     except (ValueError, TypeError, AttributeError) as e:  # includes JSONDecodeError
-        quarantine = f"{state_file}.corrupt-{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        try:
-            os.replace(state_file, quarantine)
-            moved = f"moved to {quarantine}"
-        except OSError:
-            moved = "could not be moved aside"
+        if quarantine:
+            target = f"{state_file}.corrupt-{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            try:
+                os.replace(state_file, target)
+                moved = f"moved to {target}"
+            except OSError:
+                moved = "could not be moved aside"
+        else:
+            moved = "left in place"
         raise StateError(
             f"State file {state_file} is unreadable ({e}); {moved}. "
             f"Restore from {state_file}.bak or re-run with --reset-state."
         ) from e
     except OSError as e:
         raise StateError(f"State file {state_file} could not be read: {e}") from e
-
-
-def atomic_write_text(path, text):
-    """Writes via a temp file in the same directory and os.replace, so readers and crashes
-    never see a partially written file."""
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    tmp_path = path + ".tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8", errors="replace", newline="\n") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise
 
 
 def save_state(state_file, state):
@@ -538,6 +543,14 @@ def export_item(item, entry_id, folder_label, sender_filters, subject_filter, cl
     return "written", record
 
 
+MAX_FAILURE_DETAILS = 50
+
+
+def _record_failure(counts, entry_id, error):
+    if len(counts["failures"]) < MAX_FAILURE_DETAILS:
+        counts["failures"].append({"entry_id": entry_id, "error": error[:300]})
+
+
 def process_folder(outlook_ns, folder_label, args, state):
     """Scans one folder and updates `state` in memory. Returns a dict of counters.
 
@@ -569,7 +582,7 @@ def process_folder(outlook_ns, folder_label, args, state):
 
     processed_ids = dict(state.get("processed_ids", {}).get(folder_label, {}))
     counts = {"written": 0, "dupes_skipped": 0, "filtered_out": 0, "filtered_unresolved_sender": 0,
-              "non_mail_skipped": 0, "failed": 0}
+              "non_mail_skipped": 0, "failed": 0, "failures": []}
 
     iterator = iter(restricted)
     while True:
@@ -580,6 +593,7 @@ def process_folder(outlook_ns, folder_label, args, state):
         except Exception as e:
             log.error("[%s] folder enumeration failed, scan incomplete: %r", folder_label, e)
             counts["failed"] += 1
+            _record_failure(counts, None, f"folder enumeration failed: {e!r}")
             break
 
         if not adapter.is_mail_item(item):
@@ -590,6 +604,7 @@ def process_folder(outlook_ns, folder_label, args, state):
         if not entry_id:
             log.error("[%s] item with unreadable EntryID", folder_label)
             counts["failed"] += 1
+            _record_failure(counts, None, "EntryID unreadable")
             continue
 
         if entry_id in processed_ids:
@@ -603,6 +618,7 @@ def process_folder(outlook_ns, folder_label, args, state):
         except Exception as e:
             counts["failed"] += 1
             log.error("[%s] export failed for EntryID %s: %s", folder_label, entry_id, e)
+            _record_failure(counts, entry_id, str(e))
             continue
 
         if outcome != "written":
@@ -633,27 +649,29 @@ def process_folder(outlook_ns, folder_label, args, state):
         processed_ids = prune_processed_ids(processed_ids, new_watermark)
     state.setdefault("processed_ids", {})[folder_label] = processed_ids
 
-    print(f"[{folder_label}] window {start_dt} -> {end_dt} | "
-          f"written={counts['written']} dupes_skipped={counts['dupes_skipped']} "
-          f"filtered_out={counts['filtered_out']} non_mail_skipped={counts['non_mail_skipped']} "
-          f"failed={counts['failed']}")
+    log.info("[%s] window %s -> %s | written=%d dupes_skipped=%d filtered_out=%d "
+             "non_mail_skipped=%d failed=%d", folder_label, start_dt, end_dt, counts["written"],
+             counts["dupes_skipped"], counts["filtered_out"], counts["non_mail_skipped"],
+             counts["failed"])
     if counts["filtered_unresolved_sender"]:
         log.warning("[%s] %d message(s) were excluded by the sender filter but their sender's SMTP "
                     "address could not be resolved, so only the display name was matched. A filter "
                     "on an email address or domain cannot match them.",
                     folder_label, counts["filtered_unresolved_sender"])
+    counts["window"] = [start_dt.isoformat(), end_dt.isoformat()]
+    counts["watermark_advanced"] = counts["failed"] == 0
     return counts
 
 
-def main():
-    if not adapter.HAVE_WIN32COM:
-        print("ERROR: pywin32 is required to run this tool. Install with: pip install pywin32")
-        print("Note: pywin32 is Windows-only. This script cannot run on Linux/macOS.")
-        sys.exit(1)
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse exits with 2 by default; 2 is reserved here for "ran, but with failures"
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_FATAL, f"{self.prog}: error: {message}\n")
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    parser = argparse.ArgumentParser(description="Export Outlook mail to markdown with YAML frontmatter.")
+def build_parser():
+    parser = _ArgumentParser(description="Export Outlook mail to markdown with YAML frontmatter.")
     parser.add_argument("--start", help="Start date YYYY-MM-DD (overrides watermark/config)")
     parser.add_argument("--end", help="End date YYYY-MM-DD (inclusive: the whole day is exported)")
     parser.add_argument("--sender", dest="sender_filters", action="append",
@@ -666,12 +684,16 @@ def main():
     parser.add_argument("--update-state", action="store_true",
                          help="Let a run with --start/--end/--sender/--subject save state. "
                               "By default such ad hoc runs leave state.json untouched")
+    parser.add_argument("--check", action="store_true",
+                         help="Pre-flight check: connect to Outlook, read the folders, and verify the "
+                              "output, state, log and lock locations. Exports nothing")
+    parser.add_argument("--version", action="version", version=f"outlook_export {__version__}")
     parser.add_argument("--strip-signature", action="store_true",
-                         help="Truncate body at detected signature block (e.g. 'Best regards,' + name)")
+                         help="Remove a signature block at the end of the message")
     parser.add_argument("--strip-disclaimer", action="store_true",
-                         help="Remove detected legal/confidentiality disclaimer paragraphs")
+                         help="Remove trailing legal/confidentiality disclaimer paragraphs")
     parser.add_argument("--strip-quoted-header", action="store_true",
-                         help="Truncate body at quoted-reply boundary ('-----Original Message-----', 'On ... wrote:')")
+                         help="Remove the quoted earlier thread below the new text")
     parser.add_argument("--strip-signature-images", action="store_true",
                          help="Exclude hidden/inline embedded images (logos, sig graphics) from attachments list")
     parser.add_argument("--strip-tracking-pixels", action="store_true",
@@ -687,7 +709,88 @@ def main():
     parser.add_argument("--keep-raw", choices=KEEP_RAW_CHOICES,
                          help="Save the pre-cleaning body as <file>.raw.txt: never | on-warning "
                               "(default: only when a removal needs review) | always")
-    args = parser.parse_args()
+    return parser
+
+
+def validate_config():
+    """Returns a list of problems with CONFIG values that would otherwise fail mid-run."""
+    problems = []
+    for key, choices in (("CLEANING_MODE", MODES), ("KEEP_RAW", KEEP_RAW_CHOICES)):
+        if CONFIG[key] not in choices:
+            problems.append(f"CONFIG[{key!r}] = {CONFIG[key]!r} is invalid. Valid options: {sorted(choices)}")
+    if str(CONFIG["LOG_LEVEL"]).upper() not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+        problems.append(f"CONFIG['LOG_LEVEL'] = {CONFIG['LOG_LEVEL']!r} is invalid. "
+                        "Valid options: DEBUG, INFO, WARNING, ERROR")
+    try:
+        if float(CONFIG["RUN_TIMEOUT_MINUTES"]) < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        problems.append("CONFIG['RUN_TIMEOUT_MINUTES'] must be a number of minutes, 0 or more")
+    return problems
+
+
+def lock_stale_seconds():
+    timeout = float(CONFIG["RUN_TIMEOUT_MINUTES"] or 0)
+    base = timeout if timeout > 0 else DEFAULT_LOCK_STALE_MINUTES
+    return (base + LOCK_STALE_MARGIN_MINUTES) * 60
+
+
+def run_check(folders):
+    """--check: reports on every prerequisite, exports nothing. Returns an exit code."""
+    problems = 0
+
+    def report(ok, text):
+        nonlocal problems
+        problems += 0 if ok else 1
+        line = f"[{'OK' if ok else 'FAIL'}] {text}"
+        print(line)
+        log.info(line) if ok else log.error(line)
+
+    report(True, f"outlook_export {__version__}")
+    timer = ops.Watchdog(CHECK_TIMEOUT_SECONDS, lambda: (
+        print(f"[FAIL] no response from Outlook within {CHECK_TIMEOUT_SECONDS}s. "
+              "A security prompt may be waiting for approval on this machine."),
+        ops.hard_exit(EXIT_TIMEOUT)))
+    with timer:
+        try:
+            ns = adapter.connect()
+            counts = adapter.preflight(ns, folders)
+            report(True, "Outlook connection; " + ", ".join(f"{k}: {v} items" for k, v in counts.items()))
+        except Exception as e:
+            report(False, f"Outlook connection or folder read failed: {e!r}")
+
+    try:
+        os.makedirs(CONFIG["OUTPUT_DIR"], exist_ok=True)
+        probe = os.path.join(CONFIG["OUTPUT_DIR"], ".write_check.tmp")
+        atomic_write_text(probe, "ok")
+        os.remove(probe)
+        report(True, f"output folder writable: {CONFIG['OUTPUT_DIR']}")
+    except Exception as e:
+        report(False, f"output folder not writable ({CONFIG['OUTPUT_DIR']}): {e!r}")
+    try:
+        state = load_state(CONFIG["STATE_FILE"], quarantine=False)
+        known = {k: len(v) for k, v in state["processed_ids"].items()}
+        report(True, f"state file readable: {CONFIG['STATE_FILE']} (watermarks: "
+                     f"{state['watermarks'] or 'none yet'}; remembered ids: {known or 'none'})")
+    except StateError as e:
+        report(False, str(e))
+    for label, path in (("run manifests", CONFIG["RUNS_DIR"]), ("lock file", os.path.dirname(CONFIG["LOCK_FILE"]))):
+        try:
+            os.makedirs(path, exist_ok=True)
+            report(True, f"{label} folder usable: {path}")
+        except OSError as e:
+            report(False, f"{label} folder not usable ({path}): {e!r}")
+    lock_info = ops.RunLock(CONFIG["LOCK_FILE"], lock_stale_seconds())._read()
+    if lock_info and os.path.exists(CONFIG["LOCK_FILE"]):
+        report(True, f"note: a lock file exists ({ops.LockHeld(lock_info).describe()})")
+    print("Check passed." if not problems else f"Check found {problems} problem(s).")
+    return EXIT_OK if not problems else EXIT_FATAL
+
+
+def main(argv=None):
+    """Runs one export. Returns the process exit code (see ops.py for the meaning of each)."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.strip_all:
         args.strip_signature = True
@@ -696,11 +799,11 @@ def main():
         args.strip_signature_images = True
         args.strip_tracking_pixels = True
 
-    for label, value, choices in (("CLEANING_MODE", CONFIG["CLEANING_MODE"], MODES),
-                                  ("KEEP_RAW", CONFIG["KEEP_RAW"], KEEP_RAW_CHOICES)):
-        if value not in choices:
-            print(f"ERROR: CONFIG[{label!r}] = {value!r} is invalid. Valid options: {sorted(choices)}")
-            sys.exit(1)
+    config_problems = validate_config()
+    if config_problems:
+        for problem in config_problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        return EXIT_FATAL
 
     folders = (
         [f.strip().lower() for f in args.folders.split(",")]
@@ -708,40 +811,135 @@ def main():
     )
     invalid = [f for f in folders if f not in adapter.OUTLOOK_FOLDER_IDS]
     if invalid:
-        print(f"ERROR: unknown folder(s) {invalid}. Valid options: {list(adapter.OUTLOOK_FOLDER_IDS)}")
-        sys.exit(1)
+        print(f"ERROR: unknown folder(s) {invalid}. Valid options: {list(adapter.OUTLOOK_FOLDER_IDS)}",
+              file=sys.stderr)
+        return EXIT_FATAL
 
+    ops.setup_logging(CONFIG["LOG_DIR"], CONFIG["LOG_LEVEL"])
     try:
-        state = new_state() if args.reset_state else load_state(CONFIG["STATE_FILE"])
-    except StateError as e:
-        log.error("%s", e)
-        sys.exit(1)
+        if not adapter.HAVE_WIN32COM:
+            log.error("pywin32 is required to run this tool. Install with: pip install pywin32 "
+                      "(Windows only; it cannot run on Linux/macOS)")
+            return EXIT_FATAL
+        if args.check:
+            return run_check(folders)
+        return run_export(args, folders)
+    finally:
+        ops.teardown_logging()
 
-    save = args.update_state or not is_adhoc_run(args)
-    if not save:
-        log.info("Ad hoc run (--start/--end/--sender/--subject): state.json will not be changed. "
-                 "Add --update-state to save it.")
-        state = copy.deepcopy(state)
 
-    ns = adapter.connect()
+def run_export(args, folders):
+    started = datetime.now()
+    manifest = {
+        "tool_version": __version__,
+        "started": started.isoformat(timespec="seconds"),
+        "argv": sys.argv[1:],
+        "folders_requested": folders,
+        "adhoc": is_adhoc_run(args),
+        "cleaning": {
+            "rules": [name for name, flag in (
+                ("strip_signature", args.strip_signature or CONFIG["STRIP_SIGNATURE"]),
+                ("strip_disclaimer", args.strip_disclaimer or CONFIG["STRIP_DISCLAIMER"]),
+                ("strip_quoted_header", args.strip_quoted_header or CONFIG["STRIP_QUOTED_HEADER"]),
+                ("strip_signature_images", args.strip_signature_images or CONFIG["STRIP_SIGNATURE_IMAGES"]),
+                ("strip_tracking_pixels", args.strip_tracking_pixels or CONFIG["STRIP_TRACKING_PIXELS"]),
+            ) if flag],
+            "mode": args.cleaning_mode or CONFIG["CLEANING_MODE"],
+            "keep_raw": args.keep_raw or CONFIG["KEEP_RAW"],
+        },
+        "resolve_recipients": bool(args.resolve_recipients or CONFIG["RESOLVE_RECIPIENTS"]),
+        "folders": {},
+        "state_saved": False,
+        "status": "fatal",
+        "exit_code": EXIT_FATAL,
+    }
+    save = args.update_state or not manifest["adhoc"]
+    manifest["state_will_be_saved"] = save
+    lock = ops.RunLock(CONFIG["LOCK_FILE"], lock_stale_seconds()) if save else None
+    watchdog = None
+    exit_code, status = EXIT_FATAL, "fatal"
 
-    exit_code = 0
-    for folder_label in folders:
+    def finish(code, stat):
+        manifest["exit_code"], manifest["status"] = code, stat
+        finished = datetime.now()
+        manifest["finished"] = finished.isoformat(timespec="seconds")
+        manifest["duration_seconds"] = round((finished - started).total_seconds(), 1)
+        ops.write_manifest(CONFIG["RUNS_DIR"], manifest, started)
+
+    def on_timeout():
+        minutes = CONFIG["RUN_TIMEOUT_MINUTES"]
+        log.critical("Run exceeded RUN_TIMEOUT_MINUTES (%s) and is being stopped. Outlook is probably "
+                     "waiting on a dialog (security prompt) or is unresponsive. State was not saved; "
+                     "files already written are safe and the next run will pick up where this one "
+                     "left off.", minutes)
+        finish(EXIT_TIMEOUT, "timeout")
+        if lock is not None:
+            lock.release()
+        ops.hard_exit(EXIT_TIMEOUT)
+
+    log.info("Starting outlook_export %s (pid %d)%s", __version__, os.getpid(),
+             "" if save else " [ad hoc: state will not be saved]")
+    try:
+        if lock is not None:
+            try:
+                lock.acquire()
+            except ops.LockHeld as e:
+                log.error("Not starting: %s. If that run is gone, the lock is released automatically "
+                          "once its process has ended or %d minutes have passed.", e.describe(),
+                          lock_stale_seconds() // 60)
+                finish(EXIT_LOCKED, "locked")
+                return EXIT_LOCKED
+
+        watchdog = ops.Watchdog(float(CONFIG["RUN_TIMEOUT_MINUTES"] or 0) * 60, on_timeout).start()
+
         try:
-            counts = process_folder(ns, folder_label, args, state)
-            if counts["failed"]:
-                exit_code = 2
-        except Exception:
-            log.exception("[%s] folder scan aborted; its state is unchanged", folder_label)
-            exit_code = 2
+            state = new_state() if args.reset_state else load_state(CONFIG["STATE_FILE"])
+        except StateError as e:
+            log.error("%s", e)
+            finish(EXIT_FATAL, "fatal")
+            return EXIT_FATAL
+        if not save:
+            log.info("Ad hoc run (--start/--end/--sender/--subject): state.json will not be changed. "
+                     "Add --update-state to save it.")
+            state = copy.deepcopy(state)
 
-    if save:
-        save_state(CONFIG["STATE_FILE"], state)
-        print(f"State saved to {CONFIG['STATE_FILE']}")
-    print(f"Markdown files written to {CONFIG['OUTPUT_DIR']}")
-    if exit_code:
-        log.error("Run finished with failures (exit code %d); see messages above.", exit_code)
-    return exit_code
+        ns = adapter.connect()
+
+        failed = False
+        for folder_label in folders:
+            try:
+                counts = process_folder(ns, folder_label, args, state)
+                manifest["folders"][folder_label] = counts
+                failed = failed or bool(counts["failed"])
+            except Exception as e:
+                log.exception("[%s] folder scan aborted; its state is unchanged", folder_label)
+                manifest["folders"][folder_label] = {"error": repr(e)}
+                failed = True
+
+        if save:
+            save_state(CONFIG["STATE_FILE"], state)
+            manifest["state_saved"] = True
+            log.info("State saved to %s", CONFIG["STATE_FILE"])
+        log.info("Markdown files written to %s", CONFIG["OUTPUT_DIR"])
+
+        if failed:
+            log.error("Run finished with failures (exit code %d); see messages above. Failed items are "
+                      "retried on the next run.", EXIT_FAILURES)
+            exit_code, status = EXIT_FAILURES, "completed_with_failures"
+        else:
+            log.info("Run finished cleanly.")
+            exit_code, status = EXIT_OK, "ok"
+        finish(exit_code, status)
+        return exit_code
+    except Exception:
+        log.exception("Run failed with an unexpected error")
+        finish(EXIT_FATAL, "fatal")
+        return EXIT_FATAL
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == "__main__":

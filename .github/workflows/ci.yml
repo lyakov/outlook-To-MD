@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows runs with the real pywin32 installed; Linux runs without it, which exercises the
+        # "no Outlook available" paths. No job needs Outlook: tests use fake Outlook objects.
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Import check (pywin32 present on Windows, absent elsewhere)
+        run: python -c "import outlook_adapter as a, sys; print('HAVE_WIN32COM =', a.HAVE_WIN32COM); assert a.HAVE_WIN32COM == (sys.platform == 'win32')"
+      - run: python -m pytest -q

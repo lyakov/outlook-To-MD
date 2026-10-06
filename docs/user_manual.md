@@ -109,6 +109,8 @@ python outlook_export.py --start 2026-08-11 --end 2026-08-18 --sender morgan --s
 
 If your admin has scheduled this to run automatically, you do not need to do anything, new mail will be picked up on its own on the configured schedule.
 
+If you are setting this up yourself for the first time, run `python outlook_export.py --check` once. It confirms Outlook is reachable and that the output folders can be written, and it exports nothing.
+
 If you want to run it yourself on demand between scheduled runs, just run:
 
 ```bash

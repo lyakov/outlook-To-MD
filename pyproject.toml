@@ -1,0 +1,19 @@
+[project]
+name = "outlook-to-md"
+version = "0.5.0"
+description = "Export Microsoft Outlook mail to Markdown files with YAML frontmatter, for LLM ingestion."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    'pywin32>=306; sys_platform == "win32"',
+    "html2text>=2020.1.16",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pyyaml>=6"]
+
+[tool.setuptools]
+py-modules = ["outlook_export", "outlook_adapter", "body_cleaning", "ops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

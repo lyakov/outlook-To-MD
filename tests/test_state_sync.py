@@ -226,9 +226,7 @@ def test_normal_run_saves_state_and_second_run_dedupes(cfg, monkeypatch):
 
 def test_main_exits_nonzero_on_corrupt_state(cfg, monkeypatch):
     (cfg / "state.json").write_text("{not json", encoding="utf-8")
-    with pytest.raises(SystemExit) as exc:
-        _run_main(monkeypatch, FakeNamespace(), ["--folders", "inbox"])
-    assert exc.value.code == 1
+    assert _run_main(monkeypatch, FakeNamespace(), ["--folders", "inbox"]) == 1
 
 
 def test_main_returns_2_when_an_item_fails_and_still_saves_progress(cfg, monkeypatch):

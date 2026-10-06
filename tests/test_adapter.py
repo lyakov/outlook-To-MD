@@ -331,9 +331,7 @@ def test_connect_reports_missing_pywin32(monkeypatch):
 def test_main_exits_cleanly_without_pywin32(monkeypatch):
     monkeypatch.setattr(adapter, "HAVE_WIN32COM", False)
     monkeypatch.setattr(sys, "argv", ["outlook_export.py"])
-    with pytest.raises(SystemExit) as exc:
-        oe.main()
-    assert exc.value.code == 1
+    assert oe.main() == 1
 
 
 def test_query_folder_builds_restrict_and_sorts():

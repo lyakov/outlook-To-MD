@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=7
+# Test-only: checks that every generated frontmatter block parses as YAML.
+pyyaml>=6
