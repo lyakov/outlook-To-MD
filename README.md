@@ -36,15 +36,15 @@ functions (filtering, slugify, and the `strip_*` cleaning heuristics) are import
 testable on any platform, including CI runners without Windows or Outlook.
 
 ```bash
-pip install pytest
+pip install pytest pyyaml
 pytest tests/ -v
 ```
 
-or, without pytest:
+`tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects, so the export loop,
+state handling and Markdown writer are tested without Outlook. `pyyaml` is a test-only
+dependency used to check that every generated frontmatter block parses.
 
-```bash
-python tests/test_cleaning.py
-```
+The cleaning tests can also run without pytest: `python tests/test_cleaning.py`.
 
 ## Data Handling Note
 
