@@ -167,7 +167,7 @@ def test_restrict_uses_twelve_hour_clock_with_am_pm():
 # ---------------------------------------------------------------- ad hoc runs vs. state
 
 @pytest.mark.parametrize("kwargs", [
-    {"start": "2026-08-01"}, {"end": "2026-08-18"}, {"sender_filters": ["kordich"]}, {"subject": "x"},
+    {"start": "2026-08-01"}, {"end": "2026-08-18"}, {"sender_filters": ["morgan"]}, {"subject": "x"},
 ])
 def test_cli_scoping_flags_make_a_run_adhoc(kwargs):
     assert oe.is_adhoc_run(make_args(**kwargs))
@@ -194,10 +194,10 @@ def test_adhoc_run_leaves_state_file_byte_identical(cfg, monkeypatch):
     oe.save_state(str(state_path), base)
     before = state_path.read_bytes()
 
-    item = FakeMailItem("KORDICH-1", sender_name="Tom Kordich", sender_smtp="tom@example.com",
+    item = FakeMailItem("MORGAN-1", sender_name="Taylor Morgan", sender_smtp="tom@example.com",
                         received=datetime.now() - timedelta(minutes=5))
     ns = FakeNamespace(inbox=[item])
-    code = _run_main(monkeypatch, ns, ["--folders", "inbox", "--sender", "kordich",
+    code = _run_main(monkeypatch, ns, ["--folders", "inbox", "--sender", "morgan",
                                         "--start", "2026-01-01"])
     assert code == 0
     assert state_path.read_bytes() == before
@@ -226,9 +226,7 @@ def test_normal_run_saves_state_and_second_run_dedupes(cfg, monkeypatch):
 
 def test_main_exits_nonzero_on_corrupt_state(cfg, monkeypatch):
     (cfg / "state.json").write_text("{not json", encoding="utf-8")
-    with pytest.raises(SystemExit) as exc:
-        _run_main(monkeypatch, FakeNamespace(), ["--folders", "inbox"])
-    assert exc.value.code == 1
+    assert _run_main(monkeypatch, FakeNamespace(), ["--folders", "inbox"]) == 1
 
 
 def test_main_returns_2_when_an_item_fails_and_still_saves_progress(cfg, monkeypatch):

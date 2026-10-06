@@ -11,11 +11,15 @@ and records every removal in the file's frontmatter.
 
 - Windows OS with Outlook desktop client installed and configured (uses COM automation via
   `pywin32`; will not run on Linux/macOS)
-- Python 3.8+
-- `pip install pywin32`
-- Optional: `pip install html2text` (improves HTML-to-text fallback quality)
+- Python 3.9+
+- `pip install -r requirements.txt` (installs `pywin32` on Windows, and `html2text` for better HTML-to-text conversion)
 
 ## Quick Start
+
+```bash
+# Once, interactively, as the user that will run it: checks Outlook access and all folders
+python outlook_export.py --check
+```
 
 ```bash
 # Last 30 days, both folders, no cleaning
@@ -23,7 +27,7 @@ python outlook_export.py
 
 # Scoped, filtered, with cleaning
 python outlook_export.py --start 2026-08-11 --end 2026-08-18 \
-    --folders inbox --sender kordich --strip-all
+    --folders inbox --sender morgan --strip-all
 ```
 
 Full usage, configuration reference, scheduling setup, and troubleshooting:
@@ -36,19 +40,19 @@ Full usage, configuration reference, scheduling setup, and troubleshooting:
 Outlook access is isolated in `outlook_adapter.py`, the only module that touches COM objects. It
 returns plain `MailRecord` data, so the export loop, filters, state handling, Markdown writer and
 the cleaning pipeline (`body_cleaning.py`) are importable and testable on any platform, including
-CI runners without Windows or Outlook. `pywin32` is imported lazily. Keep the three modules in the
-same folder.
+CI runners without Windows or Outlook. `pywin32` is imported lazily. `ops.py` holds the run
+plumbing (logging, lock, time limit, run manifest). Keep the four modules in the same folder.
 
 ```bash
-pip install pytest pyyaml html2text
+pip install -r requirements-dev.txt
 pytest tests/ -v
 ```
 
 `tests/fakes.py` provides plain-Python stand-ins for the Outlook COM objects (Exchange senders,
 missing properties, recipient lookups), so the adapter, export loop, state handling and Markdown
 writer are tested without Outlook. `pyyaml` is a test-only
-dependency used to check that every generated frontmatter block parses; `html2text` is optional
-but lets the HTML conversion tests run.
+dependency used to check that every generated frontmatter block parses. CI
+(`.github/workflows/ci.yml`) runs the suite on Windows and Linux with Python 3.9 and 3.12.
 
 The cleaning tests can also run without pytest: `python tests/test_cleaning.py`.
 

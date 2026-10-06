@@ -331,9 +331,7 @@ def test_connect_reports_missing_pywin32(monkeypatch):
 def test_main_exits_cleanly_without_pywin32(monkeypatch):
     monkeypatch.setattr(adapter, "HAVE_WIN32COM", False)
     monkeypatch.setattr(sys, "argv", ["outlook_export.py"])
-    with pytest.raises(SystemExit) as exc:
-        oe.main()
-    assert exc.value.code == 1
+    assert oe.main() == 1
 
 
 def test_query_folder_builds_restrict_and_sorts():
@@ -418,7 +416,7 @@ def test_resolve_recipients_from_config(cfg, monkeypatch):
 
 
 def test_sender_filter_matches_resolved_address_and_name(cfg):
-    items = [FakeMailItem("E1", sender_name="Tom Kordich", sender_smtp="tom@vendor.com"),
+    items = [FakeMailItem("E1", sender_name="Taylor Morgan", sender_smtp="tom@vendor.com"),
              FakeMailItem("E2", sender_name="Other", sender_smtp="other@example.com")]
     counts = export(items, sender_filters=["@vendor.com"])
     assert counts["written"] == 1 and counts["filtered_out"] == 1

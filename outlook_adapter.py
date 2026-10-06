@@ -149,6 +149,13 @@ def query_folder(namespace, folder_label, start_dt, end_dt):
     return items.Restrict(build_restrict(date_prop, start_dt, end_dt))
 
 
+def preflight(namespace, folder_labels):
+    """Cheap read-only probe used by --check: returns {folder: item_count}. Touching a folder's
+    Items is also what triggers Outlook's programmatic-access prompt, if one is going to appear."""
+    return {label: int(namespace.GetDefaultFolder(OUTLOOK_FOLDER_IDS[label]).Items.Count)
+            for label in folder_labels}
+
+
 def is_mail_item(item):
     """True for ordinary mail (MailItem). Meeting requests, reports and other item types in the
     same folder are excluded."""

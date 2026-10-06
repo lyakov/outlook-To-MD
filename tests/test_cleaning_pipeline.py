@@ -139,7 +139,7 @@ def test_medium_confidence_removal_only_in_aggressive_mode():
 # --------------------------------------------------------------------------------------------
 
 def test_outlook_top_post_with_signature_and_header_block():
-    body = ("Approved, go ahead.\n\nThanks,\nAlex Lyakhovich\nSenior PM | NYC Parks\n212-555-0100\n\n"
+    body = ("Approved, go ahead.\n\nThanks,\nAlex Rivera\nSenior PM | Example Corp\n212-555-0100\n\n"
             "________________________________\nFrom: Tom\nSent: Monday\nTo: Alex\nSubject: RE: x\n\nQuestion?")
     result = clean(body)
     assert result.text == "Approved, go ahead."
@@ -183,9 +183,9 @@ def test_trailing_disclaimer_removed_and_signature_stops_before_it():
 
 
 def test_unrecognised_signature_before_trailing_disclaimer_keeps_the_signature():
-    body = f"Done.\n\nAlex Lyakhovich\nSenior PM\n\n{DISCLAIMER}"
+    body = f"Done.\n\nAlex Rivera\nSenior PM\n\n{DISCLAIMER}"
     result = clean(body)
-    assert result.text == "Done.\n\nAlex Lyakhovich\nSenior PM"
+    assert result.text == "Done.\n\nAlex Rivera\nSenior PM"
 
 
 def test_mobile_footer_at_end_removed():
@@ -194,7 +194,7 @@ def test_mobile_footer_at_end_removed():
 
 
 def test_real_delimiter_signature_removed():
-    body = "Report attached.\n\n--\nAlex Lyakhovich\nSenior PM\nalex@example.com"
+    body = "Report attached.\n\n--\nAlex Rivera\nSenior PM\nalex@example.com"
     assert clean(body).text == "Report attached."
 
 

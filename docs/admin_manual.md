@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.4
+**Version:** 1.5 (tool version 0.5.0)
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -19,17 +19,24 @@ Extracts email messages from a local Outlook profile (Inbox and/or Sent Items) i
 |---|---|
 | Operating system | Windows only. Uses COM automation via `win32com`, not available on Linux/macOS. |
 | Outlook | Desktop client (classic Outlook), installed, licensed, and signed into the target mailbox profile. Not compatible with Outlook web-only accounts or "new Outlook" if COM automation is disabled for that build. |
-| Python | 3.8 or later recommended. |
+| Python | 3.9 or later (the version range tested in CI: 3.9 and 3.12). |
 | Python packages | `pywin32` (required), `html2text` (optional, improves HTML-to-text quality). |
-| Files | `outlook_export.py`, `outlook_adapter.py` and `body_cleaning.py` must be kept in the same folder. `outlook_adapter.py` is the only file that talks to Outlook. |
+| Files | `outlook_export.py`, `outlook_adapter.py`, `body_cleaning.py` and `ops.py` must be kept in the same folder. `outlook_adapter.py` is the only file that talks to Outlook. |
 | Permissions | The account running the script must be actively logged into Windows with the target Outlook profile open, or able to launch it. No support for shared mailboxes without a configured profile. |
 
 ### Installation
 
 ```bash
-pip install pywin32
-pip install html2text
+pip install -r requirements.txt
 ```
+
+(`requirements.txt` installs `pywin32` on Windows and `html2text`.) After installing, run the pre-flight check once, interactively, as the user the scheduled task will run as:
+
+```bash
+python outlook_export.py --check
+```
+
+It connects to Outlook, reads the folders, and verifies that the output, state, log, run-manifest and lock locations are usable, without exporting anything. Run it interactively first so that any Outlook programmatic-access prompt can be approved (Section 9).
 
 No additional registration step is required for `pywin32` on modern versions; if COM errors occur on first run, execute:
 
@@ -58,6 +65,11 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `STRIP_QUOTED_HEADER` | bool | `False` | Truncates body at a quoted-reply boundary. See Section 6. |
 | `STRIP_SIGNATURE_IMAGES` | bool | `False` | Excludes hidden/inline embedded images from the attachments list. See Section 6. |
 | `STRIP_TRACKING_PIXELS` | bool | `False` | Strips 1x1/hidden `<img>` tags from HTML before text conversion. See Section 6. |
+| `LOG_DIR` | path | `C:\OutlookExport\logs` | Rotating `outlook_export.log` (5 files of 5 MB). See Section 8.2. |
+| `LOG_LEVEL` | string | `"INFO"` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
+| `RUNS_DIR` | path | `C:\OutlookExport\runs` | One JSON manifest per run; the newest 200 are kept. See Section 8.3. |
+| `LOCK_FILE` | path | `C:\OutlookExport\outlook_export.lock` | Stops two state-saving runs from overlapping. See Section 8.4. |
+| `RUN_TIMEOUT_MINUTES` | number | `60` | A run still going after this long is stopped (exit code 4). `0` disables the limit. See Section 8.5. |
 | `RESOLVE_RECIPIENTS` | bool | `False` | Also resolve each recipient to an SMTP address and add a `recipients` list to the frontmatter. Costs one Outlook lookup per distinct person per run. See Section 5.1. |
 | `CLEANING_MODE` | string | `"conservative"` | `"conservative"` applies only high-confidence removals. `"aggressive"` also applies medium-confidence ones. See Section 6. |
 | `KEEP_RAW` | string | `"on-warning"` | `"never"`, `"on-warning"` or `"always"`: whether to save the pre-cleaning body as `<file>.raw.txt`. See Section 6.4. |
@@ -80,6 +92,8 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `--subject TEXT` | Sets the subject substring filter for that run. |
 | `--folders inbox,sent` | Restricts which folders are scanned for that run. |
 | `--reset-state` | Ignores the existing state file and starts from an empty one, forcing a full reprocess under the effective date bounds. The new state is saved only on runs that update state (not on ad hoc runs without `--update-state`). |
+| `--check` | Pre-flight check (Section 2). Exports nothing, changes nothing, takes no lock. Gives up after 120 seconds if Outlook does not answer. Exit code 0 if everything passed, 1 otherwise. |
+| `--version` | Prints the tool version. |
 | `--update-state` | Lets an ad hoc run (`--start`, `--end`, `--sender`, `--subject`) save `state.json`. Without it, ad hoc runs leave state untouched. Use only when the run's scope covers everything the recurring job should have seen. |
 | `--strip-signature` | Removes a signature block at the end of the message (see Section 6). |
 | `--strip-disclaimer` | Removes detected legal/confidentiality disclaimer paragraphs (see Section 6). |
@@ -94,7 +108,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 Example combined filter:
 
 ```bash
-python outlook_export.py --start 2026-08-11 --end 2026-08-18 --folders inbox --sender kordich
+python outlook_export.py --start 2026-08-11 --end 2026-08-18 --folders inbox --sender morgan
 ```
 
 Example with cleaning enabled:
@@ -122,15 +136,15 @@ File contents:
 ---
 date: "2026-08-15T09:12:00"
 folder: "inbox"
-sender: "thomas.kordich@parks.nyc.gov"
-sender_name: "Thomas Kordich"
+sender: "taylor.morgan@example.com"
+sender_name: "Taylor Morgan"
 sender_smtp_source: "message_property"
-to: "Alex Lyakhovich"
+to: "Alex Rivera"
 cc: ""
 bcc: ""
-subject: "RE: eComply blocker review"
+subject: "RE: Atlas blocker review"
 conversation_id: "AAQkAG..."
-conversation_topic: "eComply blocker review"
+conversation_topic: "Atlas blocker review"
 entry_id: "00000000A1B2C3..."
 attachments:
   - filename: "blocker_summary.docx"
@@ -149,12 +163,12 @@ body_cleaning:
       confidence: "high"
       chars: 1741
       sha1: "9f2c41a7b0de"
-      preview: "________________________________ From: Alex Lyakhovich Sent: Monday"
+      preview: "________________________________ From: Alex Rivera Sent: Monday"
     - rule: "signature"
       confidence: "high"
       chars: 152
       sha1: "03ab77c19e52"
-      preview: "Thanks, Tom Kordich Senior Analyst"
+      preview: "Thanks, Taylor Morgan Senior Analyst"
   warnings: []
 ---
 
@@ -293,18 +307,45 @@ The raw copy is `.txt` on purpose: ingestion jobs that read `*.md` will not inde
 
 ---
 
-## 8. Scheduling (Recurring Job Setup)
+## 8. Scheduling and Unattended Operation
 
-Use Windows Task Scheduler:
+### 8.1 Task Scheduler setup
 
-1. Create a new task, triggered on your desired cadence (e.g., daily, hourly).
-2. Action: `Start a program`.
-3. Program/script: path to `python.exe`.
-4. Arguments: path to `outlook_export.py` (no flags needed for normal recurring operation, the watermark handles incrementality).
-5. **Run only when user is logged on**, if Outlook requires an interactive session. Running as a service/background task without an active profile session will fail.
-6. Confirm "Run with highest privileges" is not required unless your environment mandates it, since this is a user-context COM automation task, not a system service.
+1. Run `python outlook_export.py --check` interactively first (Section 2).
+2. Create a new task, triggered on your desired cadence (e.g., hourly).
+3. Action: `Start a program`.
+4. Program/script: path to `python.exe` (use the full path of the environment where you installed `requirements.txt`).
+5. Arguments: path to `outlook_export.py`. No flags are needed for normal recurring operation; the watermark handles incrementality. Do not add `--start`, `--end`, `--sender` or `--subject` to the scheduled task: those make a run "ad hoc", which does not save state (Section 7).
+6. Start in: the folder containing the scripts.
+7. **Run only when user is logged on**, if Outlook requires an interactive session. Running as a service/background task without an active profile session will fail.
+8. Confirm "Run with highest privileges" is not required unless your environment mandates it, since this is a user-context COM automation task, not a system service.
+9. On the Settings tab, set "If the task is already running, then the following rule applies" to **Do not start a new instance**. The tool also protects itself with a lock (Section 8.4), so this is a second layer.
+10. Alerting: Task Scheduler records the last run result. Alert on any non-zero result using the exit codes below.
 
-This script implements scheduled *polling*, not a persistent listener. For near-real-time triggering instead of periodic polling, a different architecture is required (Outlook `NewMailEx` COM event handler running as a long-lived process, or Microsoft Graph API webhook subscriptions). Flag if that's a future requirement.
+This tool implements scheduled *polling*, not a persistent listener. For near-real-time triggering instead of periodic polling, a different architecture is required (Outlook `NewMailEx` COM event handler running as a long-lived process, or Microsoft Graph API webhook subscriptions). Flag if that's a future requirement.
+
+### 8.2 Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Clean run. | Nothing. |
+| 1 | Fatal: bad arguments or CONFIG value, unreadable `state.json`, Outlook unavailable or an unexpected error. | Read the log. For a corrupt state file see Section 7. |
+| 2 | The run finished, but at least one message or folder failed. Failed messages are not marked as processed and the folder's watermark is held back, so the next run retries them. | Read the errors in the log (they name the EntryID and the reason). If the same message fails every run, inspect it in Outlook. |
+| 3 | Another run holds the lock, so nothing was done. | Normal if a run was slow. If it repeats, see Section 11. |
+| 4 | The run exceeded `RUN_TIMEOUT_MINUTES` and was stopped. State was not saved. | Usually an Outlook dialog waiting for approval. See Section 11. |
+
+### 8.3 Logs and run manifests
+
+- `LOG_DIR\outlook_export.log` receives every message, also shown on the console (stderr). It rotates at 5 MB and keeps 5 old files. Lines contain EntryIDs, property names, counts and error text. They do not contain subjects, senders, recipients or message bodies.
+- `RUNS_DIR\<timestamp>_<pid>.json` is written at the end of every run, including failed, locked and timed-out runs. It records the tool version, the arguments, whether the run was ad hoc, whether state was saved, the status and exit code, the duration, and per folder the counts, the scanned window, whether the watermark advanced, and up to 50 failures (EntryID and reason). The newest 200 are kept. These are the files to read when asking "what did last night's run do?".
+
+### 8.4 Run lock
+
+State-saving runs take `LOCK_FILE` first (created exclusively, containing the process ID, host and start time). A second run exits with code 3 without touching anything. A lock left behind by a crashed run is released automatically when its process no longer exists on this machine, or when it is older than `RUN_TIMEOUT_MINUTES` plus 15 minutes (6 hours 15 minutes if the time limit is disabled). Ad hoc runs do not take the lock, because they do not save state. Delete the lock file by hand only if you are sure no run is active.
+
+### 8.5 Time limit
+
+If Outlook is waiting on a dialog (typically the "A program is trying to access your email" prompt), the COM call blocks and Python cannot interrupt it. A watchdog therefore ends the whole process after `RUN_TIMEOUT_MINUTES`: it logs a critical message, writes a manifest with status `timeout`, releases the lock and exits with code 4. State is not saved on a timeout. Files already written are safe, and the next run starts from the old watermark and skips messages already recorded.
 
 ---
 
@@ -314,6 +355,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 |---|---|
 | Outlook "A program is trying to access your email" prompt | Occurs if COM programmatic access is not trusted for this profile. Confirm your organization's Trust Center / antivirus configuration allows programmatic access before deploying as an unattended scheduled task, or the task will hang awaiting a dialog no one is present to dismiss. |
 | Mailbox content on disk | Output markdown files contain full message bodies and sender/recipient identities in plaintext under `OUTPUT_DIR`. Apply the same access controls and retention policy to that directory as you would to mailbox exports generally. |
+| Logs and manifests | They contain EntryIDs, counts and error text, not subjects, senders, recipients or bodies, but they do show when and how much mail was exported. Restrict them like other operational data. |
 | State file exposure | `state.json` and `state.json.bak` contain EntryIDs and received timestamps, not message content, but should still be treated as internal operational data, not shared externally. |
 | Attachment scope | Only filename and size are captured; attachment content is never extracted or saved by this script. If content extraction is later required, that is a separate, deliberate addition, not an accidental side effect of this tool. |
 | Cleaning options alter the record | When any `strip_*` option is enabled, the exported markdown is no longer a verbatim copy of the original message, content has been deliberately removed. The `body_cleaning` frontmatter block documents what was removed per file (rule, size, hash, preview), and `--keep-raw always` saves the pre-cleaning body. If these exports could ever serve as a record-of-truth (e.g., in a dispute or audit context), keep cleaning options off, or retain the unmodified original in Outlook, which is unaffected by this script regardless of settings. `.raw.txt` files hold full message content: protect them like the `.md` files. |
@@ -325,7 +367,9 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 - Only the default Inbox and Sent Mail folders are supported. Auto-archived PST content, custom subfolders, and shared mailboxes are out of scope as currently built.
 - Recipients are captured as display names by default, for performance. `--resolve-recipients` adds SMTP addresses, with one lookup per distinct person per run (cached), which can still be slow on a first run over a large mailbox.
 - No in-run retry/backoff for transient COM failures. Failed items are retried automatically on the next run (they are not recorded as processed and the watermark is held back).
-- No built-in log rotation or log file; messages go to the console (errors via the standard `logging` module on stderr). Redirect to a file if you need a persistent record per scheduled run. There is no lock file, so do not let two runs overlap.
+- Logging is a rotating file plus the console (Section 8.3). There is no central log shipping or alerting beyond the exit code; wire the exit code and the manifests into your own monitoring.
+- The lock stops overlapping runs on one machine. It does not coordinate several machines exporting the same mailbox to the same output folder.
+- A timed-out run loses its in-memory progress (state is only saved at the end of a run). The next run repeats that work; the output files are identical, so this costs time, not correctness.
 - Cleaning options (`strip_signature`, `strip_disclaimer`, `strip_quoted_header`, `strip_signature_images`, `strip_tracking_pixels`) are heuristics, not a structured parser. The default conservative mode keeps content when unsure. See Section 6.5 for specific failure modes.
 
 ---
@@ -334,10 +378,12 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 
 | Symptom | Likely Cause | Action |
 |---|---|---|
+| Exit code 3 on every scheduled run | The lock is held. Either a previous run is genuinely still going, or a lock file was left behind and its process ID now belongs to an unrelated program | Check `RUNS_DIR` for the last manifest and `LOCK_FILE` for the process ID and start time. If no export is running, delete the lock file. It is released automatically after `RUN_TIMEOUT_MINUTES` + 15 minutes |
+| Exit code 4, or "Run exceeded RUN_TIMEOUT_MINUTES" in the log | Outlook did not answer, usually because of a security prompt nobody was there to approve | Run `python outlook_export.py --check` interactively as the same user and approve any prompt; confirm programmatic access is allowed by policy (Section 9) |
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
 | `sender` shows a name instead of an email address, or an address filter excludes mail it should match | The sender's SMTP address could not be resolved (`sender_smtp_source: "unresolved"`), typically a deleted Exchange mailbox or a restricted address book | Use `sender_x500` to identify the sender, filter on the display name, or check the warning count `filtered_unresolved_sender` in the run output |
-| No files written, no error | Date range or sender/subject filters excluded everything; check the console summary line printed per folder (`written=`, `filtered_out=`, `dupes_skipped=`) | Widen filters or check `state.json` watermark manually |
+| No files written, no error | Date range or sender/subject filters excluded everything; check the summary line logged per folder (`written=`, `filtered_out=`, `dupes_skipped=`) in the log file or the latest run manifest | Widen filters or check `state.json` watermark manually |
 | Duplicate-looking files after a `--reset-state` run | Files written by earlier versions have no EntryID suffix in their name, so re-exporting creates a second copy under the new name | Delete the old files (or the whole output folder) before a full re-export |
 | Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |
 | `State file ... is unreadable` and exit code 1 | `state.json` was corrupt; it was moved to `state.json.corrupt-<timestamp>` | Restore `state.json.bak` over `state.json`, or run with `--reset-state` |

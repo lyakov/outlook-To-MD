@@ -41,15 +41,15 @@ python outlook_export.py --start 2026-08-01 --end 2026-08-18
 ### Export only messages from a specific person
 
 ```bash
-python outlook_export.py --sender kordich
+python outlook_export.py --sender morgan
 ```
 
-This matches partial names or email addresses, so `kordich` will catch `Thomas Kordich` or `thomas.kordich@parks.nyc.gov`.
+This matches partial names or email addresses, so `morgan` will catch `Taylor Morgan` or `taylor.morgan@example.com`.
 
 ### Export only messages with a certain word in the subject
 
 ```bash
-python outlook_export.py --subject eComply
+python outlook_export.py --subject Atlas
 ```
 
 ### Export from Inbox only, or Sent Items only
@@ -61,10 +61,10 @@ python outlook_export.py --folders sent
 
 ### Combine filters
 
-You can combine any of the above in one command. For example, last 7 days, Inbox only, from Kordich:
+You can combine any of the above in one command. For example, last 7 days, Inbox only, from Morgan:
 
 ```bash
-python outlook_export.py --start 2026-08-11 --end 2026-08-18 --folders inbox --sender kordich
+python outlook_export.py --start 2026-08-11 --end 2026-08-18 --folders inbox --sender morgan
 ```
 
 ---
@@ -96,7 +96,7 @@ python outlook_export.py --strip-all
 These can be combined with your date/sender/subject filters like any other flag:
 
 ```bash
-python outlook_export.py --start 2026-08-11 --end 2026-08-18 --sender kordich --strip-all
+python outlook_export.py --start 2026-08-11 --end 2026-08-18 --sender morgan --strip-all
 ```
 
 **These are off by default** and stay off unless you specifically add them to your command (or your admin has set one on permanently). Nothing changes about your existing exports unless you use these flags.
@@ -108,6 +108,8 @@ python outlook_export.py --start 2026-08-11 --end 2026-08-18 --sender kordich --
 ## 5. Running It Regularly
 
 If your admin has scheduled this to run automatically, you do not need to do anything, new mail will be picked up on its own on the configured schedule.
+
+If you are setting this up yourself for the first time, run `python outlook_export.py --check` once. It confirms Outlook is reachable and that the output folders can be written, and it exports nothing.
 
 If you want to run it yourself on demand between scheduled runs, just run:
 
@@ -126,7 +128,7 @@ with no extra flags. It will automatically pick up only what has arrived since t
 Each exported email becomes one file, named like:
 
 ```
-20260815_091200_inbox_re_ecomply_blocker_review.md
+20260815_091200_inbox_re_atlas_blocker_review.md
 ```
 
 That's the date and time, which folder it came from, and a short version of the subject line.
@@ -137,15 +139,15 @@ Opening one of these files, you'll see something like this at the top:
 ---
 date: "2026-08-15T09:12:00"
 folder: "inbox"
-sender: "thomas.kordich@parks.nyc.gov"
-sender_name: "Thomas Kordich"
+sender: "taylor.morgan@example.com"
+sender_name: "Taylor Morgan"
 sender_smtp_source: "message_property"
-to: "Alex Lyakhovich"
+to: "Alex Rivera"
 cc: ""
 bcc: ""
-subject: "RE: eComply blocker review"
+subject: "RE: Atlas blocker review"
 conversation_id: "AAQkAG..."
-conversation_topic: "eComply blocker review"
+conversation_topic: "Atlas blocker review"
 attachments:
   - filename: "blocker_summary.docx"
     size_bytes: 48213

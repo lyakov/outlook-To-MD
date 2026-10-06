@@ -27,12 +27,12 @@ def test_strip_quoted_header_removes_original_message_block():
     body = (
         "Hi Alex,\n\n"
         "Thanks for the update, looks good to proceed.\n\n"
-        "Best regards,\nTom Kordich\n\n"
+        "Best regards,\nTaylor Morgan\n\n"
         "-----Original Message-----\n"
-        "From: Alex Lyakhovich\n"
+        "From: Alex Rivera\n"
         "Sent: Monday, August 18, 2026 9:00 AM\n"
-        "To: Tom Kordich\n"
-        "Subject: eComply blocker review\n\n"
+        "To: Taylor Morgan\n"
+        "Subject: Atlas blocker review\n\n"
         "Here is the draft for review.\n"
     )
     result = strip_quoted_header_block(body)
@@ -45,7 +45,7 @@ def test_strip_signature_chained_after_quoted_header():
     body = (
         "Hi Alex,\n\n"
         "Thanks for the update, looks good to proceed.\n\n"
-        "Best regards,\nTom Kordich"
+        "Best regards,\nTaylor Morgan"
     )
     result = strip_signature_block(body)
     assert "Best regards" not in result
