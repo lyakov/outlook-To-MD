@@ -1,0 +1,4 @@
+# Optional. Install with: pip install -r requirements-html.txt  (or: pip install html2text)
+# Improves HTML-to-text conversion for HTML-only mail. html2text is licensed GPL-3.0-or-later,
+# which is why it is opt-in. Without it the tool uses a built-in fallback converter.
+html2text>=2020.1.16

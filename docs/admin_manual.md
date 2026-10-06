@@ -20,7 +20,7 @@ Extracts email messages from a local Outlook profile (Inbox and/or Sent Items) i
 | Operating system | Windows only. Uses COM automation via `win32com`, not available on Linux/macOS. |
 | Outlook | Desktop client (classic Outlook), installed, licensed, and signed into the target mailbox profile. Not compatible with Outlook web-only accounts or "new Outlook" if COM automation is disabled for that build. |
 | Python | 3.9 or later (the version range tested in CI: 3.9 and 3.12). |
-| Python packages | `pywin32` (required), `html2text` (optional, improves HTML-to-text quality). |
+| Python packages | `pywin32` (required). `html2text` (optional, GPL-3.0-or-later, improves HTML-to-text quality for HTML-only mail). |
 | Files | `outlook_export.py`, `outlook_adapter.py`, `body_cleaning.py` and `ops.py` must be kept in the same folder. `outlook_adapter.py` is the only file that talks to Outlook. |
 | Permissions | The account running the script must be actively logged into Windows with the target Outlook profile open, or able to launch it. No support for shared mailboxes without a configured profile. |
 
@@ -30,7 +30,7 @@ Extracts email messages from a local Outlook profile (Inbox and/or Sent Items) i
 pip install -r requirements.txt
 ```
 
-(`requirements.txt` installs `pywin32` on Windows and `html2text`.) After installing, run the pre-flight check once, interactively, as the user the scheduled task will run as:
+(`requirements.txt` installs `pywin32` on Windows.) For better conversion of HTML-only mail, also run `pip install -r requirements-html.txt`. That installs `html2text`, which is GPL-3.0-or-later and therefore opt-in; check that your organization's policy allows it before installing. Without it the tool uses a built-in converter, logs a one-line note at the start of each run, and works normally. After installing, run the pre-flight check once, interactively, as the user the scheduled task will run as:
 
 ```bash
 python outlook_export.py --check
@@ -387,7 +387,7 @@ If Outlook is waiting on a dialog (typically the "A program is trying to access 
 | Duplicate-looking files after a `--reset-state` run | Files written by earlier versions have no EntryID suffix in their name, so re-exporting creates a second copy under the new name | Delete the old files (or the whole output folder) before a full re-export |
 | Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |
 | `State file ... is unreadable` and exit code 1 | `state.json` was corrupt; it was moved to `state.json.corrupt-<timestamp>` | Restore `state.json.bak` over `state.json`, or run with `--reset-state` |
-| Garbled or empty body text | Message was HTML-only and `html2text` is not installed, so the crude tag-stripping fallback ran | Install `html2text` for cleaner conversion |
+| Garbled or empty body text | Message was HTML-only and `html2text` is not installed, so the built-in fallback converter ran | Install `html2text` for cleaner conversion |
 | A message body looks shorter than expected with cleaning enabled | A text rule removed a quote, signature or disclaimer | Check `body_cleaning.removals` (rule, confidence, preview) in the file's frontmatter. Open the `.raw.txt` file if one was written, or re-export that message with `--keep-raw always`. Disable the specific flag if the removal is unwanted for that mail pattern |
 | Signature or disclaimer text still present with the option enabled | The wording didn't match the rules, or the match was below the confidence needed in the current mode (look for a `..._retained...` entry in `body_cleaning.warnings`) | Expected for uncertain cases. Try `--cleaning-mode aggressive` on a sample and review the raw copies, or report the wording for a rule addition |
 | `cleaning_applied` is `[]` even with options enabled | Cleaning ran but found nothing to remove in that particular message, this is normal, not a failure | No action needed |
