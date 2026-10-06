@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.2
+**Version:** 1.3
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -20,7 +20,8 @@ Extracts email messages from a local Outlook profile (Inbox and/or Sent Items) i
 | Operating system | Windows only. Uses COM automation via `win32com`, not available on Linux/macOS. |
 | Outlook | Desktop client (classic Outlook), installed, licensed, and signed into the target mailbox profile. Not compatible with Outlook web-only accounts or "new Outlook" if COM automation is disabled for that build. |
 | Python | 3.8 or later recommended. |
-| Python packages | `pywin32` (required), `html2text` (optional, improves HTML-to-text fallback quality). |
+| Python packages | `pywin32` (required), `html2text` (optional, improves HTML-to-text quality). |
+| Files | `outlook_export.py` and `body_cleaning.py` must be kept in the same folder. |
 | Permissions | The account running the script must be actively logged into Windows with the target Outlook profile open, or able to launch it. No support for shared mailboxes without a configured profile. |
 
 ### Installation
@@ -57,6 +58,8 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `STRIP_QUOTED_HEADER` | bool | `False` | Truncates body at a quoted-reply boundary. See Section 6. |
 | `STRIP_SIGNATURE_IMAGES` | bool | `False` | Excludes hidden/inline embedded images from the attachments list. See Section 6. |
 | `STRIP_TRACKING_PIXELS` | bool | `False` | Strips 1x1/hidden `<img>` tags from HTML before text conversion. See Section 6. |
+| `CLEANING_MODE` | string | `"conservative"` | `"conservative"` applies only high-confidence removals. `"aggressive"` also applies medium-confidence ones. See Section 6. |
+| `KEEP_RAW` | string | `"on-warning"` | `"never"`, `"on-warning"` or `"always"`: whether to save the pre-cleaning body as `<file>.raw.txt`. See Section 6.4. |
 
 **Recommendation:** narrow `DEFAULT_LOOKBACK_DAYS` before the first run on a large or long-tenured mailbox to avoid an unnecessarily wide initial scan.
 
@@ -77,12 +80,14 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `--folders inbox,sent` | Restricts which folders are scanned for that run. |
 | `--reset-state` | Ignores the existing state file and starts from an empty one, forcing a full reprocess under the effective date bounds. The new state is saved only on runs that update state (not on ad hoc runs without `--update-state`). |
 | `--update-state` | Lets an ad hoc run (`--start`, `--end`, `--sender`, `--subject`) save `state.json`. Without it, ad hoc runs leave state untouched. Use only when the run's scope covers everything the recurring job should have seen. |
-| `--strip-signature` | Truncates body at a detected signature opener (see Section 6). |
+| `--strip-signature` | Removes a signature block at the end of the message (see Section 6). |
 | `--strip-disclaimer` | Removes detected legal/confidentiality disclaimer paragraphs (see Section 6). |
-| `--strip-quoted-header` | Truncates body at a quoted-reply boundary (see Section 6). |
+| `--strip-quoted-header` | Removes the quoted earlier thread below the new text (see Section 6). |
 | `--strip-signature-images` | Excludes hidden/inline embedded images from the attachments list (see Section 6). |
 | `--strip-tracking-pixels` | Strips 1x1/hidden `<img>` tags from HTML before text conversion (see Section 6). |
 | `--strip-all` | Shorthand for enabling all five cleaning flags above in one run. |
+| `--cleaning-mode MODE` | `conservative` (default) or `aggressive`. Overrides `CLEANING_MODE` for this run. |
+| `--keep-raw POLICY` | `never`, `on-warning` or `always`. Overrides `KEEP_RAW` for this run. |
 
 Example combined filter:
 
@@ -129,6 +134,24 @@ attachments:
 cleaning_applied:
   - strip_quoted_header
   - strip_signature
+body_cleaning:
+  mode: "conservative"
+  rules_enabled:
+    - strip_quoted_header
+    - strip_signature
+  removed_chars: 1893
+  removals:
+    - rule: "quoted_thread"
+      confidence: "high"
+      chars: 1741
+      sha1: "9f2c41a7b0de"
+      preview: "________________________________ From: Alex Lyakhovich Sent: Monday"
+    - rule: "signature"
+      confidence: "high"
+      chars: 152
+      sha1: "03ab77c19e52"
+      preview: "Thanks, Tom Kordich Senior Analyst"
+  warnings: []
 ---
 
 [full message body]
@@ -136,47 +159,85 @@ cleaning_applied:
 
 `bcc` is only populated on messages sent from the mailbox, where Outlook exposes the BCC list. Every text field is written as a YAML double-quoted scalar and parses with a standard YAML parser, including subjects containing backslashes, quotes, or line breaks.
 
-`conversation_id` is the stable value for programmatic thread grouping. `conversation_topic` is the human-readable equivalent and may not be unique across unrelated threads that share a subject. `cleaning_applied` lists which cleaning steps actually altered this specific message's content, not merely which were enabled for the run, an empty list (`[]`) means cleaning was enabled but found nothing to remove in that message. See Section 6 for full behavior of each option.
+`conversation_id` is the stable value for programmatic thread grouping. `conversation_topic` is the human-readable equivalent and may not be unique across unrelated threads that share a subject. `cleaning_applied` lists which cleaning steps actually altered this specific message's content, not merely which were enabled for the run, an empty list (`[]`) means cleaning was enabled but found nothing to remove in that message. The `body_cleaning` block appears only when at least one text rule (`strip_quoted_header`, `strip_signature`, `strip_disclaimer`) is enabled; see Section 6.4. See Section 6 for full behavior of each option.
 
 ---
 
 ## 6. Body and Attachment Cleaning Options
 
-All five options are off by default and must be explicitly enabled via CLI flag or `CONFIG`. They use heuristic pattern matching, not a structured parser, so review output on a sample batch before relying on them at scale.
+All five options are off by default and must be explicitly enabled via CLI flag or `CONFIG`. The text rules live in `body_cleaning.py` (keep it next to `outlook_export.py`). They are heuristics, not a structured email parser, so review output on a sample batch before relying on them at scale.
 
-### 6.1 Processing Order
+### 6.1 How the text cleaning works
 
-When multiple options are enabled, they run in this fixed sequence:
+```
+raw Outlook body (plain text, or HTML converted to text without hard line wrapping)
+   -> quoted thread rule        (strip_quoted_header)
+   -> signature rule            (strip_signature)
+   -> disclaimer rule           (strip_disclaimer)
+   -> safety check on every removal
+   -> cleaned text + audit record (frontmatter `body_cleaning`)
+```
 
-1. **`strip_quoted_header`** runs first, truncating the body at the first quoted-reply boundary. This matters because it removes trailing quoted content before signature/disclaimer detection runs, so those steps only evaluate the current message rather than text buried inside an earlier quoted reply.
-2. **`strip_signature`** runs against the (possibly already-truncated) body.
-3. **`strip_disclaimer`** runs last, against the remaining body.
+The order is deliberate: dropping the quoted thread first means the signature and disclaimer rules only look at the current message.
 
-`strip_signature_images` and `strip_tracking_pixels` operate independently of the above, on the attachments list and raw HTML respectively, and are unaffected by this ordering.
+Each rule **proposes** a removal with a confidence level. It does not truncate "from here to the end". The runner applies a proposal only if its confidence is allowed by the mode:
 
-### 6.2 Option Details
+| Mode | Applies | Intended use |
+|---|---|---|
+| `conservative` (default) | `high` confidence removals only | Unattended runs. The usual error is leaving a bit too much text in, not deleting content. |
+| `aggressive` | `high` and `medium` | Cleaner text, for mail you have reviewed. Medium removals set `review_recommended` and save a raw copy by default (Section 6.4). |
 
-| Option | What It Removes | Detection Method | Applies To |
+Anything not applied is kept, and the reason is recorded in `body_cleaning.warnings`. A removal that would leave the message with no text is never applied.
+
+### 6.2 Rule details
+
+| Option | Removes | High confidence when | Kept (with a warning) when |
 |---|---|---|---|
-| `strip_quoted_header` | Everything from the first quoted-reply marker onward | Pattern match on `-----Original Message-----`, an Outlook `From:/Sent:/To:/Subject:` header block, `On ... wrote:`, or a long underscore separator line | Plain body text |
-| `strip_signature` | Everything from the first signature opener onward | Pattern match on lines such as `--`, `Best regards,`, `Regards,`, `Sincerely,`, `Thanks,`, `Cheers,`, `Sent from my iPhone/Android`, `Get Outlook for iOS/Android` | Plain body text |
-| `strip_disclaimer` | Paragraph blocks scoring 2 or more hits against a disclaimer-keyword list (confidentiality, "intended recipient," "if you have received this email in error," etc.) | Keyword density per paragraph, not a fixed template, since disclaimer wording varies by organization | Plain body text |
-| `strip_signature_images` | Attachments that are MAPI-flagged hidden, or that carry a Content-ID (used for `cid:` references in HTML signature images) and have an image extension | MAPI `PropertyAccessor` lookup (`PR_ATTACHMENT_HIDDEN`, `PR_ATTACH_CONTENT_ID`) | Attachments list only, never the body |
-| `strip_tracking_pixels` | `<img>` tags matching 1x1 dimensions, `display:none` styling, or open/track/pixel/beacon naming patterns | Regex against raw HTML | Only relevant when the plain `Body` is empty and the script falls back to `HTMLBody`; has no effect on messages with a populated plain-text body |
+| `strip_quoted_header` | The quoted earlier thread, from its marker to the end of the message. Markers: `-----Original Message-----`, an Outlook header block (`From:` plus at least two of `Sent/Date/To/Cc/Subject`, also German/French/Spanish/Italian/Swedish labels, also html2text bold style), `On ... wrote:` (also wrapped over two lines, and French/German/Spanish/Italian/Portuguese equivalents). A rule line directly above the marker is removed with it. | There is new text above the marker, and either the marker is a header block, or the `On ... wrote:` quote is `>`-prefixed through to the end. | The message is a forward (subject starts `FW:`/`Fwd:`/`WG:`/`TR:`/`RV:`/`ENC:`, or the body has a "Forwarded message" line). There is no new text above the marker. Non-quoted text follows the quote (bottom-posted or inline reply). |
+| `strip_signature` | A sign-off line and what follows it: `--`, `Best regards,`, `Regards,`, `Thanks,`, `Cheers,` and similar (including a few French/German/Spanish/Italian closings), `Sent from my ...`, `Get Outlook for iOS/Android`. If a disclaimer follows the signature, the signature ends where the disclaimer starts. | There is text above the sign-off, at most 8 non-blank lines follow it, and none of them reads like a sentence (6+ words ending in punctuation, or 12+ words). | Sentences follow the sign-off (for example `Thanks,` as the first line of a body, or `Thanks,` followed by more content). A sign-off with no text above it. |
+| `strip_disclaimer` | Paragraphs with 2+ disclaimer keywords and at least 12 words (`confidential`, `intended recipient`, `if you have received this email in error`, ...). | The paragraph is at the very end of the message (only more disclaimer text follows) and contains a boilerplate phrase. | Medium confidence (a keyword-dense paragraph elsewhere, such as legal discussion followed by more message text): applied only in `aggressive` mode. |
+| `strip_signature_images` | Attachments that are MAPI-flagged hidden, or that carry a Content-ID and an image extension. | n/a | n/a. Attachments list only, never the body. |
+| `strip_tracking_pixels` | `<img>` tags matching 1x1 dimensions, `display:none` styling, or open/track/pixel/beacon naming. | n/a | n/a. Only effective on the HTML path, which is used when the plain `Body` is empty. |
 
-### 6.3 Why the 2-Keyword Threshold on Disclaimers
+HTML conversion no longer hard-wraps lines at 78 characters, so line-based matching works on HTML-only mail. Without `html2text` installed, a built-in fallback drops `<style>`/`<script>`/`<head>` content, keeps paragraph breaks and decodes entities.
 
-`strip_disclaimer` requires two or more distinct keyword hits within the same paragraph before removing it. A single incidental use of a word like "confidential" in an ordinary sentence (e.g., "please keep this confidential until the announcement") will not trigger removal. This was validated against a deliberate false-positive test case during development; see the script's inline comments for the keyword list if you need to tune it for organization-specific disclaimer wording.
+### 6.3 Deliberate limits
 
-### 6.4 Auditability
+- The disclaimer keyword list and boilerplate phrases are constants at the top of the disclaimer section in `body_cleaning.py`. Add organization-specific wording there.
+- A forward is only recognized from the subject line or a "Forwarded message" line. A forward sent with an edited subject and no such line, whose quoted block is the only text under a short note, is treated as a reply and the quoted part is removed (high confidence). If that matters for your mailbox, keep `strip_quoted_header` off or use `--keep-raw always` and review.
+- Plain-text `On ... wrote:` quotes without `>` prefixes (some clients) cannot be told apart from a bottom-posted reply. They are medium confidence and are only removed in `aggressive` mode.
+- Multilingual support covers the quote markers and sign-offs listed above. Other languages are left untouched (under-trimming, not data loss).
 
-Every output file records which cleaning steps actually changed that message in the `cleaning_applied` frontmatter field (Section 5). This is the mechanism for confirming, after the fact, exactly what was altered on any given message, rather than only knowing which options were enabled for the run as a whole.
+### 6.4 Auditability and the raw copy
 
-### 6.5 Known Failure Modes
+`cleaning_applied` lists which steps changed the message (unchanged from earlier versions). When a text rule is enabled, a `body_cleaning` block is added:
 
-- **Under-trimming:** a signature or disclaimer style not covered by the pattern list will pass through unchanged. This is a silent miss, not an error, review `cleaning_applied` on early runs to confirm the expected steps are actually firing on your typical mail.
-- **Over-trimming risk on `strip_signature`:** a message that legitimately ends a sentence with a word like "Thanks" on its own line (uncommon, but possible in short replies) could be truncated earlier than intended. The 2-keyword threshold protects `strip_disclaimer` from this class of error; `strip_signature` and `strip_quoted_header` do not have an equivalent safeguard since their trigger patterns are structural (line-start anchored) rather than single-keyword based, which lowers but does not eliminate the risk.
-- **`strip_tracking_pixels` has no effect on most internal Parks mail:** it only operates on the HTML fallback path, which is only reached when a message has no plain-text body. Most Outlook-originated internal mail populates plain text, so this option is most relevant for HTML-only external or marketing-style mail.
+| Field | Meaning |
+|---|---|
+| `mode` | `conservative` or `aggressive` for this message. |
+| `rules_enabled` | The text options that were switched on. |
+| `removed_chars` | Total characters removed. |
+| `removals` | One entry per removal: `rule`, `confidence`, `chars`, `sha1` (first 12 hex characters of the removed text's SHA-1), `preview` (first 60 characters). |
+| `warnings` | Things the rules saw but did not remove, and any safety-check refusals. |
+| `raw_body_file` | Present only when a raw copy was saved. |
+
+`KEEP_RAW` / `--keep-raw` controls the raw copy, a plain-text file named like the Markdown file with `.raw.txt` instead of `.md` containing the body exactly as extracted, before any text rule ran:
+
+| Policy | Raw copy written when |
+|---|---|
+| `never` | Never. |
+| `on-warning` (default) | A removal was medium confidence, or a removal was refused by a safety check. In conservative mode this is rare. |
+| `always` | Any text removal happened. Useful during a pilot to compare cleaned and raw output. |
+
+The raw copy is `.txt` on purpose: ingestion jobs that read `*.md` will not index the same message twice. It contains full message content, so apply the same access controls and retention as the Markdown files. Nothing is written when nothing was removed, because then the cleaned body is the original.
+
+### 6.5 Known failure modes
+
+- **Under-trimming:** a signature or disclaimer style not covered by the rules passes through. This is a silent miss, not an error. Review `cleaning_applied` and `body_cleaning.warnings` on early runs.
+- **Retained candidates:** warnings such as `signature_retained_low_confidence` or `bottom_posted_or_inline_reply_retained` mean something looked like boilerplate but the evidence was not strong enough to delete it.
+- **Forward without a forward subject:** see Section 6.3.
+- **`strip_tracking_pixels` has no effect on most internal mail:** it only operates on the HTML path, which is only reached when a message has no plain-text body.
+- **Not forensic copies:** with any text rule enabled the Markdown body is a processed representation. The raw copy and the original in Outlook are the references.
 
 ---
 
@@ -224,7 +285,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 | Mailbox content on disk | Output markdown files contain full message bodies and sender/recipient identities in plaintext under `OUTPUT_DIR`. Apply the same access controls and retention policy to that directory as you would to mailbox exports generally. |
 | State file exposure | `state.json` and `state.json.bak` contain EntryIDs and received timestamps, not message content, but should still be treated as internal operational data, not shared externally. |
 | Attachment scope | Only filename and size are captured; attachment content is never extracted or saved by this script. If content extraction is later required, that is a separate, deliberate addition, not an accidental side effect of this tool. |
-| Cleaning options alter the record | When any `strip_*` option is enabled, the exported markdown is no longer a verbatim copy of the original message, content has been deliberately removed. The `cleaning_applied` frontmatter field documents what was removed per file, but if these exports could ever serve as a record-of-truth (e.g., in a dispute or audit context), keep cleaning options off, or retain the unmodified original in Outlook, which is unaffected by this script regardless of settings. |
+| Cleaning options alter the record | When any `strip_*` option is enabled, the exported markdown is no longer a verbatim copy of the original message, content has been deliberately removed. The `body_cleaning` frontmatter block documents what was removed per file (rule, size, hash, preview), and `--keep-raw always` saves the pre-cleaning body. If these exports could ever serve as a record-of-truth (e.g., in a dispute or audit context), keep cleaning options off, or retain the unmodified original in Outlook, which is unaffected by this script regardless of settings. `.raw.txt` files hold full message content: protect them like the `.md` files. |
 
 ---
 
@@ -234,7 +295,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 - Sent Items recipient capture uses display names, not resolved SMTP addresses, for performance. Resolving each recipient to SMTP is possible but adds a COM call per recipient per message.
 - No in-run retry/backoff for transient COM failures. Failed items are retried automatically on the next run (they are not recorded as processed and the watermark is held back).
 - No built-in log rotation or log file; messages go to the console (errors via the standard `logging` module on stderr). Redirect to a file if you need a persistent record per scheduled run. There is no lock file, so do not let two runs overlap.
-- Cleaning options (`strip_signature`, `strip_disclaimer`, `strip_quoted_header`, `strip_signature_images`, `strip_tracking_pixels`) are heuristic pattern matches, not a structured parser. See Section 6.5 for specific failure modes.
+- Cleaning options (`strip_signature`, `strip_disclaimer`, `strip_quoted_header`, `strip_signature_images`, `strip_tracking_pixels`) are heuristics, not a structured parser. The default conservative mode keeps content when unsure. See Section 6.5 for specific failure modes.
 
 ---
 
@@ -249,6 +310,6 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 | Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |
 | `State file ... is unreadable` and exit code 1 | `state.json` was corrupt; it was moved to `state.json.corrupt-<timestamp>` | Restore `state.json.bak` over `state.json`, or run with `--reset-state` |
 | Garbled or empty body text | Message was HTML-only and `html2text` is not installed, so the crude tag-stripping fallback ran | Install `html2text` for cleaner conversion |
-| A message body looks truncated with cleaning enabled | Expected behavior of `strip_quoted_header` or `strip_signature`, both intentionally cut the body at a detected boundary | Check `cleaning_applied` in that file's frontmatter to confirm which step fired; disable the specific flag if the trim is unwanted for that mail pattern |
-| Signature or disclaimer text still present with the option enabled | The wording didn't match any pattern in the detection list (under-trim, not an error) | Expected limitation of pattern-based detection; report the specific wording if a pattern addition is needed |
+| A message body looks shorter than expected with cleaning enabled | A text rule removed a quote, signature or disclaimer | Check `body_cleaning.removals` (rule, confidence, preview) in the file's frontmatter. Open the `.raw.txt` file if one was written, or re-export that message with `--keep-raw always`. Disable the specific flag if the removal is unwanted for that mail pattern |
+| Signature or disclaimer text still present with the option enabled | The wording didn't match the rules, or the match was below the confidence needed in the current mode (look for a `..._retained...` entry in `body_cleaning.warnings`) | Expected for uncertain cases. Try `--cleaning-mode aggressive` on a sample and review the raw copies, or report the wording for a rule addition |
 | `cleaning_applied` is `[]` even with options enabled | Cleaning ran but found nothing to remove in that particular message, this is normal, not a failure | No action needed |
