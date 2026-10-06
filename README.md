@@ -66,4 +66,9 @@ repo, treat generated export output the same as any other export of organization
 
 ## License
 
-Internal / unlicensed. Add a license here if this repository's visibility or intended use changes.
+MIT. See [`LICENSE`](LICENSE).
+
+Third-party packages keep their own licenses. In particular, `html2text` (an optional
+dependency that improves HTML-to-text conversion) is GPL-3.0-or-later. It is installed
+separately by `pip` and is not bundled or modified here; the tool works without it, using a
+built-in fallback converter.

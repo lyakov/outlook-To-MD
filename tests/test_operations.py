@@ -479,3 +479,12 @@ def test_pyproject_lists_every_module_and_the_dependency_files_agree():
     for dep in ("pywin32", "html2text"):
         assert dep in _read("requirements.txt") and dep in _read("pyproject.toml")
     assert "pytest" in _read("requirements-dev.txt") and "pyyaml" in _read("requirements-dev.txt")
+
+
+def test_license_is_mit_and_declared_consistently():
+    import re
+    text = _read("LICENSE")
+    assert text.startswith("MIT License\n")
+    assert re.search(r"^Copyright \(c\) \d{4} \S.+$", text, re.M)
+    assert 'license = "MIT"' in _read("pyproject.toml")
+    assert "LICENSE" in _read("README.md") and "unlicensed" not in _read("README.md").lower()
