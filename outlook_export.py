@@ -11,6 +11,8 @@ REQUIREMENTS
     - Windows OS with Outlook desktop client installed and configured
     - pip install pywin32
     - Optional: pip install html2text   (improves HTML->text fallback quality)
+    - outlook_adapter.py (all Outlook access) and body_cleaning.py (text cleaning) must sit
+      in the same folder as this script
 
 USAGE
     python outlook_export.py
@@ -33,6 +35,7 @@ CLEANING OPTIONS (all off by default, enable via flag or CONFIG)
     --strip-tracking-pixels    Strip 1x1/hidden <img> tags from HTML before text conversion
     --strip-all                Shorthand for enabling all five options above
 
+    --resolve-recipients       Also resolve recipients to SMTP addresses (adds a `recipients` list)
     --cleaning-mode MODE       conservative (default): remove only high-confidence matches and
                                 keep anything uncertain; aggressive: also remove medium ones
     --keep-raw POLICY          never | on-warning (default) | always: save the pre-cleaning body
@@ -73,17 +76,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
-# win32com is Windows-only and required at RUNTIME, but importing it unconditionally at module
-# load time breaks importing this module on non-Windows platforms (e.g. for unit tests or CI).
-# We defer the hard failure to main() instead, so pure-logic functions (cleaning, filtering,
-# slugify, etc.) remain importable and testable anywhere.
-try:
-    import win32com.client
-    HAVE_WIN32COM = True
-except ImportError:
-    win32com = None
-    HAVE_WIN32COM = False
-
+import outlook_adapter as adapter
+from outlook_adapter import ReadOptions
 from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import these from here)
     DEFAULT_MODE, MODES, CleaningResult, clean_body, clean_text, html_to_text,
     strip_disclaimer_block, strip_quoted_header_block, strip_signature_block,
@@ -118,29 +112,17 @@ CONFIG = {
     # How text cleaning behaves (see docs/admin_manual.md section 6)
     "CLEANING_MODE": "conservative",    # "conservative": apply only high-confidence removals; "aggressive": also medium
     "KEEP_RAW": "on-warning",           # write <file>.raw.txt with the pre-cleaning body: "never" | "on-warning" | "always"
+
+    # Recipients are exported as display names. True also resolves each to an SMTP address
+    # (one extra Outlook lookup per distinct person per run) and adds a `recipients` list to the frontmatter.
+    "RESOLVE_RECIPIENTS": False,
 }
 
 KEEP_RAW_CHOICES = ("never", "on-warning", "always")
 
-OUTLOOK_FOLDER_IDS = {
-    "inbox": 6,   # olFolderInbox
-    "sent": 5,    # olFolderSentMail
-}
-
-OL_MAIL_ITEM_CLASS = 43
-
-# Recipient.Type values
-OL_TO, OL_CC, OL_BCC = 1, 2, 3
-
 STATE_VERSION = 2
 # How long processed EntryIDs are kept beyond the overlap window before being pruned.
 STATE_ID_RETENTION = timedelta(days=1)
-
-# MAPI property tags used to detect hidden/inline attachments (signature logos, etc.)
-PR_ATTACHMENT_HIDDEN = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
-PR_ATTACH_CONTENT_ID = "http://schemas.microsoft.com/mapi/proptag/0x3712001E"
-INLINE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
-
 
 # ----------------------------------------------------------------------------
 # STATE / WATERMARK HANDLING
@@ -279,44 +261,6 @@ def slugify(text, max_len=60):
     return text[:max_len] if text else "no_subject"
 
 
-def get_sender_smtp(mail_item):
-    """Best-effort resolution of a usable sender email address."""
-    try:
-        exch_user = mail_item.Sender.GetExchangeUser()
-        if exch_user:
-            return exch_user.PrimarySmtpAddress
-    except Exception:
-        pass
-    try:
-        addr = mail_item.SenderEmailAddress
-        if addr and "@" in addr:
-            return addr
-    except Exception:
-        pass
-    try:
-        return mail_item.SenderName or "unknown_sender"
-    except Exception:
-        return "unknown_sender"
-
-
-def get_recipients(mail_item):
-    """Returns (to, cc, bcc) lists of display names, since resolving each to SMTP individually
-    is slow at scale; display names are sufficient for LLM context. BCC is only populated on
-    messages the mailbox owner sent, and is kept in its own list rather than merged into CC."""
-    buckets = {OL_TO: [], OL_CC: [], OL_BCC: []}
-    try:
-        for r in mail_item.Recipients:
-            try:
-                target = buckets.get(r.Type)
-                if target is not None:
-                    target.append(r.Name)
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return buckets[OL_TO], buckets[OL_CC], buckets[OL_BCC]
-
-
 @dataclass
 class BodyResult:
     text: str
@@ -324,90 +268,44 @@ class BodyResult:
     error: Optional[str] = None  # set when the body could not be read at all
 
 
-def get_body_result(mail_item, options=None):
-    """Plain body first; fall back to HTML body converted to text if empty.
-    Applies strip_tracking_pixels to raw HTML before conversion, if enabled, since tracking
-    pixels are only meaningful as HTML <img> tags and would not survive to plain Body text.
+def get_body_result(record, options=None):
+    """Chooses the body text from a MailRecord: plain body first; if that is empty, the HTML body
+    converted to text. Applies strip_tracking_pixels to the raw HTML before conversion, if enabled,
+    since tracking pixels are only meaningful as HTML <img> tags.
 
     An empty result with no error means the message genuinely has no body. If every attempt to
     read the body raised, `error` is set and the caller must NOT treat the message as exported."""
     options = options or {}
-    errors = []
-    try:
-        body = mail_item.Body
-        if body and body.strip():
-            return BodyResult(body.strip(), "plain")
-    except Exception as e:
-        errors.append(f"Body: {e!r}")
-    try:
-        html_body = mail_item.HTMLBody
-        if html_body and html_body.strip():
-            text, source = html_to_text(html_body, strip_tracking=bool(options.get("strip_tracking_pixels")))
+    if record.body_plain and record.body_plain.strip():
+        return BodyResult(record.body_plain.strip(), "plain")
+    errors = list(record.body_errors)
+    if record.body_html and record.body_html.strip():
+        try:
+            text, source = html_to_text(record.body_html,
+                                        strip_tracking=bool(options.get("strip_tracking_pixels")))
             return BodyResult(text, source)
-    except Exception as e:
-        errors.append(f"HTMLBody: {e!r}")
+        except Exception as e:
+            errors.append(f"HTML conversion: {e!r}")
     if errors:
         return BodyResult("", "none", "; ".join(errors))
     return BodyResult("", "none")
 
 
-def is_hidden_or_inline_attachment(att):
-    """Best-effort detection of embedded/inline images (signature logos, banners) as distinct
-    from attachments the sender intentionally included. Flags an attachment as inline if Outlook
-    marks it hidden, or if it carries a Content-ID (used for HTML <img src="cid:...">
-    references) and has an image extension."""
-    try:
-        pa = att.PropertyAccessor
-    except Exception:
-        return False
-
-    try:
-        if pa.GetProperty(PR_ATTACHMENT_HIDDEN):
-            return True
-    except Exception:
-        pass
-
-    try:
-        content_id = pa.GetProperty(PR_ATTACH_CONTENT_ID)
-        if content_id:
-            filename = (att.FileName or "").lower()
-            if filename.endswith(INLINE_IMAGE_EXTENSIONS):
-                return True
-    except Exception:
-        pass
-
-    return False
+def matches_sender(sender_text, sender_filters):
+    if not sender_filters:
+        return True
+    haystack = (sender_text or "").lower()
+    return any(sf.lower() in haystack for sf in sender_filters)
 
 
-def get_attachments_meta(mail_item, options=None):
-    options = options or {}
-    strip_signature_images = options.get("strip_signature_images", False)
-    attachments = []
-    try:
-        for att in mail_item.Attachments:
-            try:
-                if strip_signature_images and is_hidden_or_inline_attachment(att):
-                    continue
-                attachments.append({
-                    "filename": att.FileName,
-                    "size_bytes": att.Size,
-                })
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return attachments
+def matches_subject(subject, subject_filter):
+    if not subject_filter:
+        return True
+    return subject_filter.lower() in (subject or "").lower()
 
 
-def matches_filters(sender_display, sender_email, subject, sender_filters, subject_filter):
-    if sender_filters:
-        haystack = f"{sender_display} {sender_email}".lower()
-        if not any(sf.lower() in haystack for sf in sender_filters):
-            return False
-    if subject_filter:
-        if subject_filter.lower() not in (subject or "").lower():
-            return False
-    return True
+def matches_filters(sender_text, subject, sender_filters, subject_filter):
+    return matches_sender(sender_text, sender_filters) and matches_subject(subject, subject_filter)
 
 
 _YAML_UNSAFE_CHARS = re.compile("[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]")
@@ -478,47 +376,55 @@ def render_body_cleaning(result, raw_filename):
     return "\n".join(lines)
 
 
-def write_markdown(output_dir, folder_label, mail_item, entry_id, sender_email, to_list, cc_list,
-                   bcc_list, body, attachments, cleaning_applied=None, cleaning_result=None,
+def render_sender_lines(record):
+    lines = [
+        f"sender: {yaml_escape(record.sender_display)}",
+        f"sender_name: {yaml_escape(record.sender_name)}",
+        f"sender_smtp_source: {yaml_escape(record.sender_smtp_source)}",
+    ]
+    if record.sender_x500:
+        lines.append(f"sender_x500: {yaml_escape(record.sender_x500)}")
+    return "\n".join(lines)
+
+
+def render_recipients_block(record):
+    """Structured recipient list, written only when recipients were resolved to SMTP addresses."""
+    if not record.recipients_resolved:
+        return ""
+    rows = [("to", record.to), ("cc", record.cc), ("bcc", record.bcc)]
+    entries = []
+    for role, people in rows:
+        for person in people:
+            smtp = yaml_escape(person.smtp) if person.smtp else "null"
+            entries.append(f"  - role: {yaml_escape(role)}\n    name: {yaml_escape(person.name)}\n    smtp: {smtp}")
+    return "\nrecipients:\n" + "\n".join(entries) if entries else "\nrecipients: []"
+
+
+def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_result=None,
                    keep_raw="on-warning"):
     """Writes one message atomically and returns (filepath, received_datetime).
 
-    If `cleaning_result` is given and text cleaning was enabled, a `body_cleaning` block is added
-    to the frontmatter. When should_keep_raw() says so, the pre-cleaning body is written first to
-    '<name>.raw.txt' (deliberately not .md, so ingestion globs do not index it twice)."""
+    `record` is a MailRecord (plain data, no Outlook objects). If `cleaning_result` is given and
+    text cleaning was enabled, a `body_cleaning` block is added to the frontmatter. When
+    should_keep_raw() says so, the pre-cleaning body is written first to '<name>.raw.txt'
+    (deliberately not .md, so ingestion globs do not index it twice)."""
     cleaning_applied = cleaning_applied or []
+    entry_id = record.entry_id
     if not entry_id:
         raise ValueError("refusing to write a message without an EntryID")
-    try:
-        subject = mail_item.Subject or "(no subject)"
-    except Exception:
-        subject = "(no subject)"
-    try:
-        date_field = mail_item.ReceivedTime if folder_label == "inbox" else mail_item.SentOn
-    except Exception:
-        date_field = datetime.now()
+    subject = record.subject or "(no subject)"
+    date_field = record.received if record.received is not None else datetime.now()
 
     timestamp_str = date_field.strftime("%Y%m%d_%H%M%S")
     slug = slugify(subject)
-    filename = f"{timestamp_str}_{folder_label}_{slug}_{entry_id_suffix(entry_id)}.md"
+    filename = f"{timestamp_str}_{record.folder}_{slug}_{entry_id_suffix(entry_id)}.md"
     filepath = os.path.join(output_dir, filename)
     raw_filename = filename[:-3] + ".raw.txt"
 
-    conversation_id = ""
-    conversation_topic = ""
-    try:
-        conversation_id = mail_item.ConversationID or ""
-    except Exception:
-        pass
-    try:
-        conversation_topic = mail_item.ConversationTopic or ""
-    except Exception:
-        pass
-
-    if attachments:
+    if record.attachments:
         attachment_lines = "\n".join(
-            f'  - filename: {yaml_escape(a["filename"])}\n    size_bytes: {int(a.get("size_bytes") or 0)}'
-            for a in attachments
+            f"  - filename: {yaml_escape(a.filename)}\n    size_bytes: {int(a.size_bytes or 0)}"
+            for a in record.attachments
         )
     else:
         attachment_lines = "  []"
@@ -536,16 +442,20 @@ def write_markdown(output_dir, folder_label, mail_item, entry_id, sender_email, 
     if cleaning_result is not None and cleaning_result.rules_enabled:
         body_cleaning_block = "\n" + render_body_cleaning(cleaning_result, raw_filename if keep_raw_file else None)
 
+    to_names = ", ".join(p.name for p in record.to)
+    cc_names = ", ".join(p.name for p in record.cc)
+    bcc_names = ", ".join(p.name for p in record.bcc)
+
     frontmatter = f"""---
 date: {yaml_escape(date_field.isoformat())}
-folder: {yaml_escape(folder_label)}
-sender: {yaml_escape(sender_email)}
-to: {yaml_escape(", ".join(to_list))}
-cc: {yaml_escape(", ".join(cc_list))}
-bcc: {yaml_escape(", ".join(bcc_list))}
+folder: {yaml_escape(record.folder)}
+{render_sender_lines(record)}
+to: {yaml_escape(to_names)}
+cc: {yaml_escape(cc_names)}
+bcc: {yaml_escape(bcc_names)}{render_recipients_block(record)}
 subject: {yaml_escape(subject)}
-conversation_id: {yaml_escape(conversation_id)}
-conversation_topic: {yaml_escape(conversation_topic)}
+conversation_id: {yaml_escape(record.conversation_id)}
+conversation_topic: {yaml_escape(record.conversation_topic)}
 entry_id: {yaml_escape(entry_id)}
 attachments:
 {attachment_lines}
@@ -596,47 +506,36 @@ def resolve_date_bounds(folder_label, args, state, now=None):
     return start_dt, end_dt
 
 
-def build_restrict(date_prop, start_dt, end_dt):
-    """Outlook Items.Restrict filter. Uses a 12-hour clock to match the AM/PM marker; the
-    previous 24-hour + AM/PM mix produced strings like '14:30 PM'. Resolution is one minute."""
-    fmt = "%m/%d/%Y %I:%M %p"
-    return f"{date_prop} >= '{start_dt.strftime(fmt)}' AND {date_prop} < '{end_dt.strftime(fmt)}'"
-
-
 class ExportError(Exception):
     """A message could not be exported faithfully; it must not be marked as processed."""
 
 
-def export_item(item, entry_id, folder_label, sender_filters, subject_filter, cleaning_options):
-    """Exports one message. Returns the received datetime, or None if a filter excluded it.
+def export_item(item, entry_id, folder_label, sender_filters, subject_filter, cleaning_options,
+                read_options, address_cache):
+    """Reads one message through the adapter and exports it. Returns (outcome, record) where
+    outcome is 'written', 'filtered' or 'filtered_unresolved' (excluded by a sender filter while
+    the sender's SMTP address could not be resolved, so only the display name was matched).
     Raises on any failure, including an unreadable body."""
-    sender_email = get_sender_smtp(item)
-    try:
-        sender_display = item.SenderName or ""
-    except Exception:
-        sender_display = ""
-    try:
-        subject = item.Subject or ""
-    except Exception:
-        subject = ""
+    record = adapter.read_envelope(item, folder_label, entry_id)
+    if not matches_sender(record.sender_filter_text, sender_filters):
+        return ("filtered_unresolved" if record.sender_smtp is None else "filtered"), record
+    if not matches_subject(record.subject, subject_filter):
+        return "filtered", record
 
-    if not matches_filters(sender_display, sender_email, subject, sender_filters, subject_filter):
-        return None
-
-    to_list, cc_list, bcc_list = get_recipients(item)
-    body_result = get_body_result(item, cleaning_options)
+    adapter.read_content(item, record, read_options, address_cache)
+    if record.read_problems:
+        log.warning("[%s] EntryID %s: could not read %s", folder_label, entry_id,
+                    "; ".join(record.read_problems))
+    body_result = get_body_result(record, cleaning_options)
     if body_result.error:
         raise ExportError(f"body could not be read ({body_result.error})")
     result = clean_text(body_result.text, cleaning_options,
-                        mode=cleaning_options.get("cleaning_mode", DEFAULT_MODE), subject=subject)
-    attachments = get_attachments_meta(item, cleaning_options)
+                        mode=cleaning_options.get("cleaning_mode", DEFAULT_MODE),
+                        subject=record.subject)
 
-    _, received = write_markdown(
-        CONFIG["OUTPUT_DIR"], folder_label, item, entry_id, sender_email, to_list, cc_list,
-        bcc_list, result.text, attachments, result.applied_steps, cleaning_result=result,
-        keep_raw=cleaning_options.get("keep_raw", "on-warning")
-    )
-    return received
+    write_markdown(CONFIG["OUTPUT_DIR"], record, result.text, result.applied_steps,
+                   cleaning_result=result, keep_raw=cleaning_options.get("keep_raw", "on-warning"))
+    return "written", record
 
 
 def process_folder(outlook_ns, folder_label, args, state):
@@ -645,15 +544,9 @@ def process_folder(outlook_ns, folder_label, args, state):
     State rules: processed EntryIDs are always recorded (so a retry never re-exports them), but
     the watermark only advances, never backward, and only when the whole folder scan finished
     with zero failures."""
-    folder_id = OUTLOOK_FOLDER_IDS[folder_label]
-    folder = outlook_ns.GetDefaultFolder(folder_id)
-    items = folder.Items
-    date_prop = "[ReceivedTime]" if folder_label == "inbox" else "[SentOn]"
-    items.Sort(date_prop, True)  # descending
-
     now = datetime.now()
     start_dt, end_dt = resolve_date_bounds(folder_label, args, state, now)
-    restricted = items.Restrict(build_restrict(date_prop, start_dt, end_dt))
+    restricted = adapter.query_folder(outlook_ns, folder_label, start_dt, end_dt)
 
     sender_filters = args.sender_filters if args.sender_filters else CONFIG["SENDER_FILTERS"]
     subject_filter = args.subject if args.subject is not None else CONFIG["SUBJECT_FILTER"]
@@ -668,9 +561,15 @@ def process_folder(outlook_ns, folder_label, args, state):
         "cleaning_mode": args.cleaning_mode or CONFIG["CLEANING_MODE"],
         "keep_raw": args.keep_raw or CONFIG["KEEP_RAW"],
     }
+    read_options = ReadOptions(
+        resolve_recipients=bool(args.resolve_recipients or CONFIG["RESOLVE_RECIPIENTS"]),
+        exclude_inline_attachments=cleaning_options["strip_signature_images"],
+    )
+    address_cache = {}
 
     processed_ids = dict(state.get("processed_ids", {}).get(folder_label, {}))
-    counts = {"written": 0, "dupes_skipped": 0, "filtered_out": 0, "non_mail_skipped": 0, "failed": 0}
+    counts = {"written": 0, "dupes_skipped": 0, "filtered_out": 0, "filtered_unresolved_sender": 0,
+              "non_mail_skipped": 0, "failed": 0}
 
     iterator = iter(restricted)
     while True:
@@ -683,20 +582,13 @@ def process_folder(outlook_ns, folder_label, args, state):
             counts["failed"] += 1
             break
 
-        try:
-            if item.Class != OL_MAIL_ITEM_CLASS:
-                counts["non_mail_skipped"] += 1
-                continue
-        except Exception:
+        if not adapter.is_mail_item(item):
             counts["non_mail_skipped"] += 1
             continue
 
-        try:
-            entry_id = item.EntryID
-        except Exception as e:
-            entry_id = None
-            log.error("[%s] item with unreadable EntryID: %r", folder_label, e)
+        entry_id = adapter.read_entry_id(item)
         if not entry_id:
+            log.error("[%s] item with unreadable EntryID", folder_label)
             counts["failed"] += 1
             continue
 
@@ -705,19 +597,22 @@ def process_folder(outlook_ns, folder_label, args, state):
             continue
 
         try:
-            received = export_item(item, entry_id, folder_label, sender_filters, subject_filter,
-                                   cleaning_options)
+            outcome, record = export_item(item, entry_id, folder_label, sender_filters,
+                                          subject_filter, cleaning_options, read_options,
+                                          address_cache)
         except Exception as e:
             counts["failed"] += 1
             log.error("[%s] export failed for EntryID %s: %s", folder_label, entry_id, e)
             continue
 
-        if received is None:
+        if outcome != "written":
             counts["filtered_out"] += 1
+            if outcome == "filtered_unresolved":
+                counts["filtered_unresolved_sender"] += 1
             continue
 
         try:
-            processed_ids[entry_id] = _naive(received).isoformat()
+            processed_ids[entry_id] = _naive(record.received).isoformat()
         except Exception:
             processed_ids[entry_id] = now.isoformat()
         counts["written"] += 1
@@ -742,11 +637,16 @@ def process_folder(outlook_ns, folder_label, args, state):
           f"written={counts['written']} dupes_skipped={counts['dupes_skipped']} "
           f"filtered_out={counts['filtered_out']} non_mail_skipped={counts['non_mail_skipped']} "
           f"failed={counts['failed']}")
+    if counts["filtered_unresolved_sender"]:
+        log.warning("[%s] %d message(s) were excluded by the sender filter but their sender's SMTP "
+                    "address could not be resolved, so only the display name was matched. A filter "
+                    "on an email address or domain cannot match them.",
+                    folder_label, counts["filtered_unresolved_sender"])
     return counts
 
 
 def main():
-    if not HAVE_WIN32COM:
+    if not adapter.HAVE_WIN32COM:
         print("ERROR: pywin32 is required to run this tool. Install with: pip install pywin32")
         print("Note: pywin32 is Windows-only. This script cannot run on Linux/macOS.")
         sys.exit(1)
@@ -778,6 +678,9 @@ def main():
                          help="Strip 1x1/hidden <img> tags from HTML before text conversion")
     parser.add_argument("--strip-all", action="store_true",
                          help="Shorthand for enabling all five strip_* options above")
+    parser.add_argument("--resolve-recipients", action="store_true",
+                         help="Resolve each recipient to an SMTP address and add a `recipients` list "
+                              "to the frontmatter (slower: one Outlook lookup per distinct person)")
     parser.add_argument("--cleaning-mode", choices=sorted(MODES),
                          help="conservative (default): remove only high-confidence matches and keep "
                               "anything uncertain; aggressive: also remove medium-confidence matches")
@@ -803,9 +706,9 @@ def main():
         [f.strip().lower() for f in args.folders.split(",")]
         if args.folders else CONFIG["FOLDERS"]
     )
-    invalid = [f for f in folders if f not in OUTLOOK_FOLDER_IDS]
+    invalid = [f for f in folders if f not in adapter.OUTLOOK_FOLDER_IDS]
     if invalid:
-        print(f"ERROR: unknown folder(s) {invalid}. Valid options: {list(OUTLOOK_FOLDER_IDS)}")
+        print(f"ERROR: unknown folder(s) {invalid}. Valid options: {list(adapter.OUTLOOK_FOLDER_IDS)}")
         sys.exit(1)
 
     try:
@@ -820,8 +723,7 @@ def main():
                  "Add --update-state to save it.")
         state = copy.deepcopy(state)
 
-    outlook = win32com.client.Dispatch("Outlook.Application")
-    ns = outlook.GetNamespace("MAPI")
+    ns = adapter.connect()
 
     exit_code = 0
     for folder_label in folders:

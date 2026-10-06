@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.3
+**Version:** 1.4
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -21,7 +21,7 @@ Extracts email messages from a local Outlook profile (Inbox and/or Sent Items) i
 | Outlook | Desktop client (classic Outlook), installed, licensed, and signed into the target mailbox profile. Not compatible with Outlook web-only accounts or "new Outlook" if COM automation is disabled for that build. |
 | Python | 3.8 or later recommended. |
 | Python packages | `pywin32` (required), `html2text` (optional, improves HTML-to-text quality). |
-| Files | `outlook_export.py` and `body_cleaning.py` must be kept in the same folder. |
+| Files | `outlook_export.py`, `outlook_adapter.py` and `body_cleaning.py` must be kept in the same folder. `outlook_adapter.py` is the only file that talks to Outlook. |
 | Permissions | The account running the script must be actively logged into Windows with the target Outlook profile open, or able to launch it. No support for shared mailboxes without a configured profile. |
 
 ### Installation
@@ -48,7 +48,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `OUTPUT_DIR` | path | `C:\OutlookExport\markdown` | Where generated `.md` files are written. Created automatically if missing. |
 | `STATE_FILE` | path | `C:\OutlookExport\state.json` | Persisted watermark and processed-ID tracking. |
 | `FOLDERS` | list | `["inbox", "sent"]` | Which folders to scan by default. |
-| `SENDER_FILTERS` | list | `[]` | Substrings matched case-insensitively against sender display name and resolved SMTP address. Empty = no filter. |
+| `SENDER_FILTERS` | list | `[]` | Substrings matched case-insensitively against the sender's display name, resolved SMTP address and (when no SMTP address could be found) the raw Exchange address. A filter on an email address or domain cannot match a sender whose address could not be resolved; see Section 5.1. Empty = no filter. |
 | `SUBJECT_FILTER` | string | `""` | Substring matched case-insensitively against subject line. Empty = no filter. |
 | `DATE_START` / `DATE_END` | string or `None` | `None` | Fixed date bounds (`YYYY-MM-DD`). If `None`, the watermark or `DEFAULT_LOOKBACK_DAYS` governs the start. |
 | `OVERLAP_BUFFER_MINUTES` | int | `180` | Re-scan window applied on incremental runs. Covers messages that reach the mailbox late (e.g. Cached Exchange Mode syncing after the message's received time). Deduped by EntryID, so a wide window only costs scan time. |
@@ -58,6 +58,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `STRIP_QUOTED_HEADER` | bool | `False` | Truncates body at a quoted-reply boundary. See Section 6. |
 | `STRIP_SIGNATURE_IMAGES` | bool | `False` | Excludes hidden/inline embedded images from the attachments list. See Section 6. |
 | `STRIP_TRACKING_PIXELS` | bool | `False` | Strips 1x1/hidden `<img>` tags from HTML before text conversion. See Section 6. |
+| `RESOLVE_RECIPIENTS` | bool | `False` | Also resolve each recipient to an SMTP address and add a `recipients` list to the frontmatter. Costs one Outlook lookup per distinct person per run. See Section 5.1. |
 | `CLEANING_MODE` | string | `"conservative"` | `"conservative"` applies only high-confidence removals. `"aggressive"` also applies medium-confidence ones. See Section 6. |
 | `KEEP_RAW` | string | `"on-warning"` | `"never"`, `"on-warning"` or `"always"`: whether to save the pre-cleaning body as `<file>.raw.txt`. See Section 6.4. |
 
@@ -86,6 +87,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `--strip-signature-images` | Excludes hidden/inline embedded images from the attachments list (see Section 6). |
 | `--strip-tracking-pixels` | Strips 1x1/hidden `<img>` tags from HTML before text conversion (see Section 6). |
 | `--strip-all` | Shorthand for enabling all five cleaning flags above in one run. |
+| `--resolve-recipients` | Same as `RESOLVE_RECIPIENTS = True` for this run. |
 | `--cleaning-mode MODE` | `conservative` (default) or `aggressive`. Overrides `CLEANING_MODE` for this run. |
 | `--keep-raw POLICY` | `never`, `on-warning` or `always`. Overrides `KEEP_RAW` for this run. |
 
@@ -121,6 +123,8 @@ File contents:
 date: "2026-08-15T09:12:00"
 folder: "inbox"
 sender: "taylor.morgan@example.com"
+sender_name: "Taylor Morgan"
+sender_smtp_source: "message_property"
 to: "Alex Rivera"
 cc: ""
 bcc: ""
@@ -160,6 +164,33 @@ body_cleaning:
 `bcc` is only populated on messages sent from the mailbox, where Outlook exposes the BCC list. Every text field is written as a YAML double-quoted scalar and parses with a standard YAML parser, including subjects containing backslashes, quotes, or line breaks.
 
 `conversation_id` is the stable value for programmatic thread grouping. `conversation_topic` is the human-readable equivalent and may not be unique across unrelated threads that share a subject. `cleaning_applied` lists which cleaning steps actually altered this specific message's content, not merely which were enabled for the run, an empty list (`[]`) means cleaning was enabled but found nothing to remove in that message. The `body_cleaning` block appears only when at least one text rule (`strip_quoted_header`, `strip_signature`, `strip_disclaimer`) is enabled; see Section 6.4. See Section 6 for full behavior of each option.
+
+---
+
+### 5.1 Sender and recipient fields
+
+| Field | Meaning |
+|---|---|
+| `sender` | The sender's SMTP address when one was found, otherwise the display name (same as earlier versions). |
+| `sender_name` | The sender's display name. |
+| `sender_smtp_source` | How the address was found (below). `unresolved` means `sender` holds the display name, not an address. Consumers that need an email address should check this field. |
+| `sender_x500` | Only present when the address could not be resolved: the raw Exchange legacy address (`/O=...`), so the sender can still be identified or looked up later. |
+| `to`, `cc`, `bcc` | Display names, comma separated. `bcc` is only populated on mail sent from the mailbox. |
+| `recipients` | Only with `--resolve-recipients` / `RESOLVE_RECIPIENTS`: a list of `role` (`to`/`cc`/`bcc`), `name`, `smtp` (`null` when not resolved). |
+
+`sender_smtp_source` values, in the order they are tried (the first that yields a valid address wins):
+
+| Value | Source |
+|---|---|
+| `smtp_address` | `SenderEmailAddress`, for senders whose address type is SMTP (external senders). No extra Outlook call. |
+| `message_property` | The `PR_SENDER_SMTP_ADDRESS` property on the message itself. |
+| `exchange_user` | `Sender.GetExchangeUser().PrimarySmtpAddress` (Exchange directory lookup). |
+| `address_entry_property` | `PR_SMTP_ADDRESS` on the sender's address entry. Covers senders `GetExchangeUser` cannot return, such as a mailbox that has since been deleted. |
+| `unresolved` | None of the above worked. `sender_x500` is set when Outlook supplied an Exchange address. |
+
+If a `--sender` filter (or `SENDER_FILTERS`) excludes messages whose sender is `unresolved`, the run logs a warning with the count (`filtered_unresolved_sender` in the summary line). A filter on an address or domain such as `@vendor.com` cannot match those senders; a filter on part of their name can.
+
+Properties Outlook refuses to return (subject, date, recipients, attachments) do not stop the export. The message is still written with a safe default, and the run logs one warning naming the EntryID and each property that failed.
 
 ---
 
@@ -292,7 +323,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 ## 10. Known Limitations
 
 - Only the default Inbox and Sent Mail folders are supported. Auto-archived PST content, custom subfolders, and shared mailboxes are out of scope as currently built.
-- Sent Items recipient capture uses display names, not resolved SMTP addresses, for performance. Resolving each recipient to SMTP is possible but adds a COM call per recipient per message.
+- Recipients are captured as display names by default, for performance. `--resolve-recipients` adds SMTP addresses, with one lookup per distinct person per run (cached), which can still be slow on a first run over a large mailbox.
 - No in-run retry/backoff for transient COM failures. Failed items are retried automatically on the next run (they are not recorded as processed and the watermark is held back).
 - No built-in log rotation or log file; messages go to the console (errors via the standard `logging` module on stderr). Redirect to a file if you need a persistent record per scheduled run. There is no lock file, so do not let two runs overlap.
 - Cleaning options (`strip_signature`, `strip_disclaimer`, `strip_quoted_header`, `strip_signature_images`, `strip_tracking_pixels`) are heuristics, not a structured parser. The default conservative mode keeps content when unsure. See Section 6.5 for specific failure modes.
@@ -305,6 +336,7 @@ This script implements scheduled *polling*, not a persistent listener. For near-
 |---|---|---|
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
+| `sender` shows a name instead of an email address, or an address filter excludes mail it should match | The sender's SMTP address could not be resolved (`sender_smtp_source: "unresolved"`), typically a deleted Exchange mailbox or a restricted address book | Use `sender_x500` to identify the sender, filter on the display name, or check the warning count `filtered_unresolved_sender` in the run output |
 | No files written, no error | Date range or sender/subject filters excluded everything; check the console summary line printed per folder (`written=`, `filtered_out=`, `dupes_skipped=`) | Widen filters or check `state.json` watermark manually |
 | Duplicate-looking files after a `--reset-state` run | Files written by earlier versions have no EntryID suffix in their name, so re-exporting creates a second copy under the new name | Delete the old files (or the whole output folder) before a full re-export |
 | Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |

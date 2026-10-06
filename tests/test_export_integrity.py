@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(__file__))
 
+import outlook_adapter as adapter
 import outlook_export as oe
 from fakes import FakeMailItem, FakeNamespace, make_args
 
@@ -120,7 +121,8 @@ def test_genuinely_empty_body_is_exported(cfg):
 
 def test_html_fallback_used_when_plain_body_empty(cfg):
     item = FakeMailItem("ENTRY-H", body="", html="<p>Hello <b>world</b></p>")
-    result = oe.get_body_result(item)
+    record = adapter.read_content(item, adapter.read_envelope(item, "inbox", "ENTRY-H"))
+    result = oe.get_body_result(record)
     assert result.error is None
     assert "Hello" in result.text and "world" in result.text
 
@@ -128,10 +130,10 @@ def test_html_fallback_used_when_plain_body_empty(cfg):
 def test_one_exception_does_not_abort_the_run(cfg, monkeypatch):
     real = oe.write_markdown
 
-    def flaky(output_dir, folder_label, mail_item, entry_id, *a, **k):
-        if entry_id == "ENTRY-2":
+    def flaky(output_dir, record, *a, **k):
+        if record.entry_id == "ENTRY-2":
             raise OSError("disk full")
-        return real(output_dir, folder_label, mail_item, entry_id, *a, **k)
+        return real(output_dir, record, *a, **k)
 
     monkeypatch.setattr(oe, "write_markdown", flaky)
     items = [FakeMailItem(f"ENTRY-{i}", subject=f"S{i}") for i in (1, 2, 3)]
@@ -143,7 +145,7 @@ def test_one_exception_does_not_abort_the_run(cfg, monkeypatch):
 def test_bcc_is_not_merged_into_cc(cfg):
     item = FakeMailItem(
         "ENTRY-1",
-        recipients=[("To Person", oe.OL_TO), ("Cc Person", oe.OL_CC), ("Secret Person", oe.OL_BCC)],
+        recipients=[("To Person", adapter.OL_TO), ("Cc Person", adapter.OL_CC), ("Secret Person", adapter.OL_BCC)],
     )
     run_inbox([item])
     meta, _ = read_frontmatter(cfg / md_files(cfg)[0])
