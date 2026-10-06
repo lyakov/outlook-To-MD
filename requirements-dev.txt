@@ -1,4 +1,6 @@
 -r requirements.txt
+# Included so the tests exercise the html2text path. CI also runs once without it.
+-r requirements-html.txt
 pytest>=7
 # Test-only: checks that every generated frontmatter block parses as YAML.
 pyyaml>=6

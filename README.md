@@ -12,7 +12,9 @@ and records every removal in the file's frontmatter.
 - Windows OS with Outlook desktop client installed and configured (uses COM automation via
   `pywin32`; will not run on Linux/macOS)
 - Python 3.9+
-- `pip install -r requirements.txt` (installs `pywin32` on Windows, and `html2text` for better HTML-to-text conversion)
+- `pip install -r requirements.txt` (installs `pywin32` on Windows)
+- Optional: `pip install -r requirements-html.txt` for better HTML-to-text conversion of HTML-only
+  mail (installs `html2text`, which is GPL-3.0-or-later, so it is not installed by default)
 
 ## Quick Start
 
@@ -69,6 +71,6 @@ repo, treat generated export output the same as any other export of organization
 MIT. See [`LICENSE`](LICENSE).
 
 Third-party packages keep their own licenses. In particular, `html2text` (an optional
-dependency that improves HTML-to-text conversion) is GPL-3.0-or-later. It is installed
-separately by `pip` and is not bundled or modified here; the tool works without it, using a
-built-in fallback converter.
+dependency that improves HTML-to-text conversion) is GPL-3.0-or-later. It is opt-in: it is not
+in `requirements.txt` or the package's required dependencies, it is not bundled or modified
+here, and the tool works without it, using a built-in fallback converter.

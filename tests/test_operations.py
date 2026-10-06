@@ -476,9 +476,51 @@ def test_pyproject_lists_every_module_and_the_dependency_files_agree():
     listed = set(re.search(r"py-modules\s*=\s*\[([^\]]*)\]", _read("pyproject.toml")).group(1)
                  .replace('"', "").replace(" ", "").split(","))
     assert listed == modules
-    for dep in ("pywin32", "html2text"):
-        assert dep in _read("requirements.txt") and dep in _read("pyproject.toml")
+    assert "pywin32" in _read("requirements.txt") and "pywin32" in _read("pyproject.toml")
     assert "pytest" in _read("requirements-dev.txt") and "pyyaml" in _read("requirements-dev.txt")
+
+
+def _toml_list(name):
+    import re
+    match = re.search(r"^%s\s*=\s*\[(.*?)\]\s*$" % re.escape(name), _read("pyproject.toml"), re.M | re.S)
+    assert match, f"{name} not found in pyproject.toml"
+    return match.group(1)
+
+
+def test_html2text_is_opt_in_everywhere():
+    """html2text is GPL-3.0-or-later, so it must not be a default install."""
+    assert "html2text" not in _toml_list("dependencies")
+    assert "html2text" in _toml_list("html")                      # extra: pip install .[html]
+    assert "html2text" not in _read("requirements.txt").replace("requirements-html.txt", "")
+    assert "html2text" in _read("requirements-html.txt")
+    assert "GPL" in _read("requirements-html.txt")
+    assert "requirements-html.txt" in _read("requirements-dev.txt")   # tests exercise it
+
+
+def test_app_imports_and_converts_html_without_html2text():
+    code = (
+        "import sys; sys.modules['html2text'] = None\n"           # makes 'import html2text' fail
+        "import body_cleaning, outlook_export\n"
+        "assert not body_cleaning.HAVE_HTML2TEXT and not outlook_export.HAVE_HTML2TEXT\n"
+        "text, source = body_cleaning.html_to_text('<p>Fish &amp; chips</p><style>p{}</style>')\n"
+        "assert source == 'html_fallback' and text == 'Fish & chips', (source, text)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True)
+
+
+def test_missing_html2text_is_mentioned_once_at_startup(monkeypatch, caplog):
+    monkeypatch.setattr(oe, "HAVE_HTML2TEXT", False)
+    caplog.set_level(logging.INFO)
+    assert run_main(monkeypatch, FakeNamespace(inbox=[fresh_item()]), ["--folders", "inbox"]) == 0
+    hints = [r.getMessage() for r in caplog.records if "html2text is not installed" in r.getMessage()]
+    assert len(hints) == 1 and "optional" in hints[0]
+
+
+def test_no_hint_when_html2text_is_installed(monkeypatch, caplog):
+    monkeypatch.setattr(oe, "HAVE_HTML2TEXT", True)
+    caplog.set_level(logging.INFO)
+    run_main(monkeypatch, FakeNamespace(inbox=[fresh_item()]), ["--folders", "inbox"])
+    assert not [r for r in caplog.records if "html2text is not installed" in r.getMessage()]
 
 
 def test_license_is_mit_and_declared_consistently():

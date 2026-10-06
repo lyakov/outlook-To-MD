@@ -10,7 +10,8 @@ Supports incremental/recurring runs via a persisted watermark state file.
 REQUIREMENTS
     - Windows OS with Outlook desktop client installed and configured
     - pip install pywin32
-    - Optional: html2text   (improves HTML->text quality; included in requirements.txt)
+    - Optional: pip install html2text   (better HTML->text conversion; GPL-3.0-or-later, so
+      opt-in. Without it a built-in converter is used. See requirements-html.txt)
     - outlook_adapter.py (all Outlook access), body_cleaning.py (text cleaning) and ops.py
       (logging, lock, time limit, run manifest) must sit in the same folder as this script
     - pip install -r requirements.txt
@@ -87,7 +88,7 @@ import outlook_adapter as adapter
 from ops import EXIT_FAILURES, EXIT_FATAL, EXIT_LOCKED, EXIT_OK, EXIT_TIMEOUT, atomic_write_text
 from outlook_adapter import ReadOptions
 from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import these from here)
-    DEFAULT_MODE, MODES, CleaningResult, clean_body, clean_text, html_to_text,
+    DEFAULT_MODE, HAVE_HTML2TEXT, MODES, CleaningResult, clean_body, clean_text, html_to_text,
     strip_disclaimer_block, strip_quoted_header_block, strip_signature_block,
     strip_tracking_pixels_html,
 )
@@ -879,6 +880,9 @@ def run_export(args, folders):
 
     log.info("Starting outlook_export %s (pid %d)%s", __version__, os.getpid(),
              "" if save else " [ad hoc: state will not be saved]")
+    if not HAVE_HTML2TEXT:
+        log.info("html2text is not installed; HTML-only mail is converted with the built-in "
+                 "converter. Install html2text for higher quality (optional).")
     try:
         if lock is not None:
             try:
