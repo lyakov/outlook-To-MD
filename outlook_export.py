@@ -816,7 +816,9 @@ def main(argv=None):
               file=sys.stderr)
         return EXIT_FATAL
 
-    ops.setup_logging(CONFIG["LOG_DIR"], CONFIG["LOG_LEVEL"])
+    # --check prints its own readable report, so the log file gets the lines but the console
+    # does not repeat them.
+    ops.setup_logging(CONFIG["LOG_DIR"], CONFIG["LOG_LEVEL"], console=not args.check)
     try:
         if not adapter.HAVE_WIN32COM:
             log.error("pywin32 is required to run this tool. Install with: pip install pywin32 "

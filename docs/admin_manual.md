@@ -92,7 +92,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `--subject TEXT` | Sets the subject substring filter for that run. |
 | `--folders inbox,sent` | Restricts which folders are scanned for that run. |
 | `--reset-state` | Ignores the existing state file and starts from an empty one, forcing a full reprocess under the effective date bounds. The new state is saved only on runs that update state (not on ad hoc runs without `--update-state`). |
-| `--check` | Pre-flight check (Section 2). Exports nothing, changes nothing, takes no lock. Gives up after 120 seconds if Outlook does not answer. Exit code 0 if everything passed, 1 otherwise. |
+| `--check` | Pre-flight check (Section 2). Prints one `[OK]` or `[FAIL]` line per item to the console and records the same lines in the log file. Exports nothing, changes nothing, takes no lock. Gives up after 120 seconds if Outlook does not answer. Exit code 0 if everything passed, 1 otherwise. |
 | `--version` | Prints the tool version. |
 | `--update-state` | Lets an ad hoc run (`--start`, `--end`, `--sender`, `--subject`) save `state.json`. Without it, ad hoc runs leave state untouched. Use only when the run's scope covers everything the recurring job should have seen. |
 | `--strip-signature` | Removes a signature block at the end of the message (see Section 6). |

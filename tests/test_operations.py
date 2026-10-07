@@ -530,3 +530,71 @@ def test_license_is_mit_and_declared_consistently():
     assert re.search(r"^Copyright \(c\) \d{4} \S.+$", text, re.M)
     assert 'license = "MIT"' in _read("pyproject.toml")
     assert "LICENSE" in _read("README.md") and "unlicensed" not in _read("README.md").lower()
+
+
+# --------------------------------------------------------------------------------------------
+# --check output appears once (regression: each line used to appear twice on the console)
+# --------------------------------------------------------------------------------------------
+
+def _check_namespace(inbox=2, sent=0):
+    ns = FakeNamespace()
+    ns.folders[6].Items.Count = inbox
+    ns.folders[5].Items.Count = sent
+    return ns
+
+
+def _log_text():
+    return open(os.path.join(cfg_path("LOG_DIR"), ops.LOG_FILE_NAME), encoding="utf-8").read()
+
+
+def test_check_prints_each_line_once_and_logs_it_once(monkeypatch, capsys):
+    assert run_main(monkeypatch, _check_namespace(), ["--check"]) == 0
+    captured = capsys.readouterr()
+    screen = captured.out + captured.err
+    for fragment in ("outlook_export " + oe.__version__, "Outlook connection", "output folder writable",
+                     "state file readable", "run manifests folder usable", "lock file folder usable"):
+        assert screen.count(fragment) == 1, f"{fragment!r} shown {screen.count(fragment)} times"
+    assert screen.count("Check passed.") == 1
+    assert " INFO " not in screen                       # no timestamped log echo on the screen
+    log = _log_text()
+    assert log.count("[OK] Outlook connection") == 1 and " INFO [OK]" in log   # the file keeps its copy
+
+
+def test_check_failure_line_is_shown_once_and_logged_once(monkeypatch, capsys):
+    class Broken(FakeNamespace):
+        def GetDefaultFolder(self, folder_id):
+            raise RuntimeError("Outlook not reachable")
+
+    assert run_main(monkeypatch, Broken(), ["--check"]) == 1
+    captured = capsys.readouterr()
+    screen = captured.out + captured.err
+    assert screen.count("[FAIL] Outlook connection") == 1
+    assert " ERROR " not in screen
+    assert _log_text().count("[FAIL] Outlook connection") == 1
+
+
+def test_normal_run_still_logs_to_the_console(monkeypatch, capsys):
+    assert run_main(monkeypatch, FakeNamespace(inbox=[fresh_item()]), ["--folders", "inbox"]) == 0
+    err = capsys.readouterr().err
+    assert err.count("Starting outlook_export") == 1 and err.count("Run finished cleanly") == 1
+    assert " INFO " in err
+
+
+def test_setup_logging_without_console_writes_only_the_file(tmp_path, capsys):
+    log_dir = str(tmp_path / "logs")
+    assert ops.setup_logging(log_dir, console=False) is not None
+    kinds = sorted(type(h).__name__ for h in ops.log.handlers if getattr(h, ops._HANDLER_TAG, False))
+    assert kinds == ["RotatingFileHandler"]
+    ops.log.info("file only")
+    ops.flush_logging()
+    assert "file only" not in capsys.readouterr().err
+    assert "file only" in open(os.path.join(log_dir, ops.LOG_FILE_NAME), encoding="utf-8").read()
+
+
+def test_console_comes_back_when_the_log_file_is_unusable_even_without_console(tmp_path, capsys):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    assert ops.setup_logging(str(blocker / "logs"), console=False) is None
+    assert "console only" in capsys.readouterr().err        # the problem is never silent
+    kinds = [type(h).__name__ for h in ops.log.handlers if getattr(h, ops._HANDLER_TAG, False)]
+    assert kinds == ["StreamHandler"]
