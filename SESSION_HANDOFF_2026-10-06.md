@@ -131,11 +131,17 @@ All of this came from the user's opening prompt and the repository itself, not f
 **Result:** commit `3012a24` on `claude/vigilant-mccarthy-rxubsu`, not merged, no pull request. Five regression tests.
 **Status:** Complete on the branch; not verified on Windows after the change.
 
-### Item 12: Date window applied in Python; empty enumeration is a failure (working branch only)
+### Item 12: Date window applied in Python; empty enumeration is a failure (working branch only; now verified on Windows)
 
 **What was done:** after the user's first real-mailbox export returned zero messages (section 25.1), `adapter.query_folder` was rewritten to sort the folder newest first and apply the window in Python (start inclusive, end exclusive, stop at the first older item). Outlook's `Items.Restrict` date filter and `build_restrict` were removed. A folder that reports items but yields none raises `EmptyEnumeration`, counted as a failed scan (exit code 2, watermark held). Dates are compared as clock values and pywin32's timezone label is ignored. The folder summary line and manifest gained `scanned` and `newest_seen`.
 **Result:** commit `c6e8ab6` on the working branch, not merged, no pull request; 223 tests pass locally. Reverting to `Restrict` fails 66 tests.
-**Status:** Complete on the branch; **not yet verified on the user's Windows machine** (the user must pull the branch and rerun the ad hoc export).
+**Status:** Complete on the branch; verified on the user's Windows machine: the rerun exported 22 of 22 messages (section 25.4).
+
+### Item 13: Frontmatter `date` offset and clearer Outlook connection errors (working branch only)
+
+**What was done:** `local_iso()` writes the frontmatter `date` as the local clock value plus the machine's UTC offset instead of pywin32's wrong label (D-23). `adapter.connect()` translates common COM connection failures into an explained `AdapterUnavailable`; a run reports it without a traceback and `--check` as one `[FAIL]` line (D-24). The admin manual says the scheduled task must not use "Run with highest privileges", adds a troubleshooting row and describes the `date` field.
+**Result:** commit `f89ad57` on `claude/vigilant-mccarthy-rxubsu`, not merged, no pull request; 235 tests pass locally; four mutations were each caught.
+**Status:** Complete on the branch; **not yet verified on Windows**.
 
 ---
 
@@ -163,7 +169,9 @@ All of this came from the user's opening prompt and the repository itself, not f
 | D-18 | Merge pull requests with a merge commit, pinned to the verified head SHA | Keeps one commit per improvement; guards against unreviewed pushes | History has merge commits | Confirmed |
 | D-20 | The date window is applied in Python over the newest-first folder; Outlook's `Items.Restrict` date filter is not used | A real mailbox returned zero items through the filtered path although Outlook held 22 matching messages; the unfiltered Python loop returned the right 22 on that machine | Locale-independent; scan cost is about the number of messages in the window plus one | Confirmed by the assistant on the evidence of the user's diagnostic; effect on the real machine unverified |
 | D-21 | A folder that reports items but enumerates none is a failed scan, not an empty clean run | An empty read must never advance the sync baseline | Exit code 2; watermark held | Confirmed |
-| D-22 | Outlook dates are compared as clock values, ignoring pywin32's timezone label | The label was observed as London time on an Eastern machine | Window comparison uses local wall clock; the frontmatter `date` label is NOT yet corrected (see Q-08) | Tentative until Q-08 is answered |
+| D-22 | Outlook dates are compared as clock values, ignoring pywin32's timezone label | The label was observed as London time on an Eastern machine; the user confirmed the clock value is local time (Q-08) | Window comparison uses the local wall clock | Confirmed |
+| D-23 | The frontmatter `date` is the local clock value with the machine's own UTC offset (DST-aware), e.g. `2026-10-06T19:05:33.386000-04:00`; if no offset can be computed the bare clock value is written | The exported files carried a wrong `+00:00` although the clock value was local Eastern time | Consumers get a correct offset; the filename timestamp is unchanged | Implemented in commit `f89ad57` on the working branch; verified by tests only, not yet on Windows |
+| D-24 | Common Outlook connection failures raise `AdapterUnavailable` with an explanation (not running, privilege mismatch, new Outlook); a scheduled task must not use "Run with highest privileges" | An Administrator shell against a non-elevated Outlook produced a raw COM traceback | Run exits 1 with a one-paragraph message; `--check` reports one `[FAIL]` line | Implemented in commit `f89ad57` on the working branch |
 | D-19 | Fictional example data uses `Taylor Morgan`, `taylor.morgan@example.com`, `Alex Rivera`, `Atlas`, `Example Corp` | Replace real identifiers in docs and tests | Use the same set for new examples | Confirmed |
 
 ---
@@ -437,8 +445,17 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 **Finding:** `ReceivedTime` values arrive as `pywintypes.datetime` with `tzinfo=TimeZoneInfo('GMT Standard Time', True)` (London) on a machine whose Python reports Eastern time.
 **Evidence:** step 1 of the diagnostic (section 25.2): newest item `2026-10-06 19:05:33.386` labelled London time.
-**Why it matters:** the tool writes the label into the frontmatter `date` via `isoformat()`, so exported dates would carry a wrong UTC offset. Whether the clock value itself is local Eastern time or real UTC is not yet known (Q-08).
-**Confidence:** High that the label is wrong for an Eastern machine; Unknown whether the value is local or UTC.
+**Why it matters:** the tool wrote the label into the frontmatter `date` via `isoformat()`, so exported dates carried a wrong UTC offset.
+**Confirmed:** the user's real export (section 25.5) showed every `date:` with `+00:00` while Outlook displayed the newest message as `Tue 10/6/2026 7:05 PM` and the file read `19:05:33`. The clock value is local Eastern time; only the label is wrong.
+**Resolution:** D-23, commit `f89ad57` (working branch, not merged).
+**Confidence:** High.
+
+### Finding F-14: The Inbox item count changed between checks
+
+**Finding:** `--check` reported inbox 4942 items and sent 1221 items at 2026-10-06 23:35 local time, and inbox 4891 and sent 1216 at 2026-10-07 00:12 (about 40 minutes later).
+**Evidence:** section 25 and the user's log.
+**Why it matters:** if the user did not delete or archive mail, an Exchange retention or auto-archive policy may be removing messages, and the tool cannot export mail that is gone before a run reaches it. The cause is not known.
+**Confidence:** High for the count change; Unknown cause.
 
 ---
 
@@ -483,10 +500,20 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 **Likely cause:** the filtered `Items.Restrict` collection yielded no items to the tool's `iter()`/`next()` loop even though its `Count` was 22. Not confirmed.
 **Confirmed cause, if known:** Unknown. The date string, the regional format and the mailbox were ruled out by the diagnostic.
 **Attempts made:** diagnostic script (section 25.2); fix in commit `c6e8ab6` (Python-side window, empty-enumeration guard).
-**Current status:** fixed on the working branch; awaiting the user's rerun on Windows.
+**Current status:** resolved and verified on the user's Windows machine (2026-10-07 00:51 local): the rerun logged `scanned=23 newest_seen=2026-10-06T19:05:33.386000 ... written=22 ... failed=0` and produced 22 files, matching Outlook's count of 22 (section 25.4).
 **Recommended next diagnostic step:** the user pulls the branch and reruns `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox`; expect `scanned` of at least 22, `written=22` (or fewer if filters apply) and no failures.
 
 ---
+
+### Problem P-07: Connection to Outlook failed from an Administrator shell
+
+**Description:** the first rerun on the fixed code failed before reading any mail.
+**Observed symptoms:** `pywintypes.com_error (-2147221021, 'Operation unavailable')` then `(-2146959355, 'Server execution failed')` from `Dispatch("Outlook.Application")`, logged as `Run failed with an unexpected error` with a full traceback.
+**Likely cause:** the program ran in an elevated (Administrator) PowerShell while Outlook runs as a regular user.
+**Confirmed cause:** yes, by the user: opening a normal shell and rerunning succeeded (section 25.3).
+**Attempts made:** the assistant suggested checking whether Outlook was running and whether the shell was elevated.
+**Current status:** resolved for manual runs. For scheduled runs the Task Scheduler setting "Run with highest privileges" must stay off (documented). A clearer error message was added in commit `f89ad57` (D-24).
+**Recommended next diagnostic step:** none; when scheduling, test the actual task and confirm it runs under the same user without elevation.
 
 ## 14. Open Questions
 
@@ -512,8 +539,8 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
   - Current assumption: default recurring run with no flags and cleaning off.
 - **Q-08:** What time does Outlook display for the newest Inbox message that the diagnostic reported as `2026-10-06 19:05:33`?
   - Why it matters: it decides whether the clock value is local Eastern time (only the label is wrong) or real UTC, which changes how the frontmatter `date` must be corrected (F-13, D-22).
-  - Who may know: the user (read the time in the Outlook UI). Asked on 2026-10-07; unanswered when this record was updated.
-  - Current assumption: the value is local time with a wrong label (the known pywin32 behavior); not verified.
+  - Who may know: the user (read the time in the Outlook UI). Asked on 2026-10-07.
+  - **ANSWERED (2026-10-07):** Outlook displayed `Tue 10/6/2026 7:05 PM`, and the exported file read `19:05:33`, so the clock value is local Eastern time and only the label was wrong (F-13).
 - **Q-07:** How far back should the first stateful export reach?
   - Why it matters: a normal first run (no ad hoc flags) uses `DEFAULT_LOOKBACK_DAYS = 30` for both folders and then saves state; older mail would need ad hoc backfill runs.
   - Who may know: the user. Asked on 2026-10-07; unanswered when this record was updated.
@@ -525,9 +552,9 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 | ID | Risk | Likelihood | Impact | Mitigation / Next Action |
 |---|---|---|---|---|
-| R-01 | Outlook's date filtering misses mail | Occurred (zero-result run, F-12) | High | The date string itself worked on the user's US-format machine (`Count = 22`), but the tool received nothing. Mitigated on the working branch by applying the window in Python plus an empty-enumeration failure; verify on Windows |
-| R-02 | `ReceivedTime` from `pywin32` carries a misleading timezone label | Confirmed (F-13); frontmatter `date` label still wrong | Medium | Window comparison already ignores the label; answer Q-08, then correct the frontmatter `date` (add the correct local offset, or write the local clock without an offset) |
-| R-03 | The two MAPI properties for sender resolution behave differently on the real Exchange tenant; many senders stay `unresolved` | Medium | Medium | Run a sample, review `sender_smtp_source` counts and `filtered_unresolved_sender` |
+| R-01 | Outlook's date filtering misses mail | Occurred (zero-result run, F-12); fixed and verified once on the user's mailbox | High | The window is applied in Python with an empty-enumeration failure (commit `c6e8ab6`). The rerun exported 22 of 22 expected messages. One window on one machine; repeat with a wider window and a stateful run |
+| R-02 | `ReceivedTime` from `pywin32` carries a misleading timezone label | Confirmed (F-13); fixed in commit `f89ad57` | Medium | The clock value is local time (Q-08). The frontmatter `date` now carries the machine's offset. Verify on Windows after the user pulls the update; the one hour a year when clocks go back is ambiguous (first occurrence used) |
+| R-03 | The two MAPI properties for sender resolution behave differently on the real Exchange tenant; many senders stay `unresolved` | Low (22 of 22 resolved in the first sample: 16 `message_property`, 6 `smtp_address`, 0 `unresolved`) | Medium | A larger sample (including the Sent folder and departed users) is still needed |
 | R-04 | Cleaning heuristics delete or retain the wrong text on real mail | Medium | High if enabled unattended | Keep cleaning off in the scheduled task until validated on a sample; use `--keep-raw always` during a pilot |
 | R-05 | Outlook security prompt blocks the scheduled task | Medium (lower after the interactive `--check` showed no prompt) | High | The user's `--check` passed in an interactive session with no prompt; the Task Scheduler context has not been tested. Test the actual scheduled task; watchdog stops hung runs (exit 4) |
 | R-06 | Watchdog or lock behaves differently on real Windows (process check via ctypes) | Low | Medium | Test overlapping runs and a killed run on Windows |
@@ -544,9 +571,11 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ### Immediate Next Actions
 
-1. `--check` already passed on the user's Windows machine (section 25). Ask the user to run the small ad hoc export (section 17, step 3) and report the results listed there.
-2. Ask the user what to do with the working branch `claude/vigilant-mccarthy-rxubsu`: it now holds only the handoff file. Options: keep it as the record's home, merge it through a pull request (only if the user asks), or delete the branch (branch deletion over Git was refused with HTTP 403 in this session, so the user would use the GitHub interface).
-3. Get answers to Q-01 and Q-02.
+1. Section 25 shows `--check` passing and a successful 22-message ad hoc export on the user's Windows machine. Remaining: the user unzips commit `f89ad57` or later and confirms the `date:` offset reads `-04:00` for an October message.
+2. Decide Q-07 (first stateful run lookback), then run the first stateful export from a regular (non-elevated) shell, for example `python outlook_export.py --start <date a week back> --update-state` (an ad hoc run that saves state), and check the manifest and `state.json`.
+3. Test the real Task Scheduler task (standard privileges, same user, "Run with highest privileges" off) before relying on it.
+4. Ask the user what to do with the working branch `claude/vigilant-mccarthy-rxubsu`: it now holds the handoff file and several unmerged fixes (the `--check` output fix, the Python-side date window, the date offset and connection-error messages). Options: merge it through a pull request (only if the user asks; consider whether the handoff file should be included), or cherry-pick the code commits onto a fresh branch off `master` (needs the user's permission for a second branch name). Branch deletion over Git was refused with HTTP 403 in this session.
+5. Get answers to Q-01 and Q-02.
 
 ### Later Actions
 
@@ -569,7 +598,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 1. DONE (user-reported, section 25): the `--check` output was supplied.
 2. DONE (user-reported, section 25): `python outlook_export.py --check` passed on Windows in an interactive session with no prompt; folder counts looked right. Still untested: running as the actual Task Scheduler task.
-3. Run `python outlook_export.py --start <date> --end <date> --folders inbox` over a small known range (ad hoc, so state is untouched). The first attempt returned zero (section 25.1); pull the working branch (commit `c6e8ab6` or later) and rerun. Compare the exported file count with Outlook for the same range, including a message late in the end day (checks R-01 and `--end` inclusivity). Also check the new summary fields `scanned` and `newest_seen`.
+3. Run `python outlook_export.py --start <date> --end <date> --folders inbox` over a small known range (ad hoc, so state is untouched). DONE once (section 25.4): the first attempt returned zero (section 25.1); the rerun on commit `0882204` exported 22 of 22. Compare the exported file count with Outlook for the same range, including a message late in the end day (checks R-01 and `--end` inclusivity). Also check the new summary fields `scanned` and `newest_seen`.
 4. Inspect several files: `date` values against Outlook (R-02), `sender` and `sender_smtp_source` for internal Exchange senders (R-03), `bcc` on sent mail, and YAML validity with a parser.
 5. Run a normal `python outlook_export.py` (state-saving), then a second run; confirm the second run writes nothing new and the manifest shows `watermark_advanced: true`.
 6. Optionally pilot cleaning on a sample: `--strip-all --keep-raw always`, review `body_cleaning.warnings` and `.raw.txt` files.
@@ -583,7 +612,8 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ### Tests already performed
 
-- **Local:** 209 tests passed on `master` with `html2text` installed; 208 passed and 1 was skipped without it (the skipped test requires the package). After the `--check` output fix (commit `3012a24`, working branch only) the suite has 214 tests and all passed with `html2text` installed; the without-`html2text` run was not repeated for that commit.
+- **Local, latest:** 235 tests passed on the working branch (commit `f89ad57`) with `html2text` installed; the without-`html2text` run was not repeated for the later commits.
+- **Local, on `master`:** 209 tests passed on `master` with `html2text` installed; 208 passed and 1 was skipped without it (the skipped test requires the package). After the `--check` output fix (commit `3012a24`, working branch only) the suite has 214 tests and all passed with `html2text` installed; the without-`html2text` run was not repeated for that commit.
 - **Windows with real Outlook (user-reported, 2026-10-06 23:35 local time):** `--check` passed. Details in section 25.
 - **CI:** all jobs passed on pull requests #1, #2 and #3, including Windows with real `pywin32` and the without-`html2text` jobs.
 - **Mutation checks:** for each improvement, the code was deliberately broken in several ways and the tests confirmed to fail (for example: dropping the unresolved-filter counter, disabling the recipient cache, treating a dead PID as alive, removing the token check on lock release, returning exit 0 on failures, letting `--check` quarantine a corrupt state file, making ad hoc runs take the lock). One mutation (removing a guard already covered by a surrounding `try/except`) survived because it was behaviorally equivalent.
@@ -704,7 +734,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 - The next AI may not have access to the repository files, the scratch-area backup bundle, or the session's tools.
 - The repository may have changed since `db0770d`; run `git fetch` and inspect before editing.
-- Only `--check`, one ad hoc export that returned zero messages, and one diagnostic script have been run against a real Outlook (user-reported, section 25). The fix for the zero-result run is unverified on that machine. No successful export, no sender resolution and no Task Scheduler run has been verified. Do not describe Outlook, Exchange or Task Scheduler behavior as verified beyond that.
+- Against a real Outlook (user-reported, section 25): `--check` passed; a first ad hoc export returned zero messages; a diagnostic script was run; a rerun on commit `0882204` exported 22 of 22 Inbox messages for 2026-10-05 and 2026-10-06 with 22 of 22 senders resolved. The later commit `f89ad57` (date offset, clearer connection errors) is unverified on Windows. No stateful run, no Sent Items export, no cleaning run, no attachments check and no Task Scheduler run has been verified. Do not describe Outlook, Exchange or Task Scheduler behavior as verified beyond that.
 - The mechanism that made the filtered collection yield nothing is unexplained. Do not assume it was the date string.
 - The cleaning rules have only been tested on constructed samples.
 - The MIT license's ownership has not been confirmed (Q-01).
@@ -726,7 +756,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 >
 > The work currently stands at: all five approved improvements, an MIT license and the opt-in `html2text` change are merged to `master` (local `master` was at `db0770d`), 209 tests pass locally and CI is green on Windows and Linux, and the user-reported `--check` passed on a real Windows and Outlook machine (inbox 4942 items, sent 1221 items), but no export has ever been run against a real mailbox.
 >
-> Your immediate task is to ask the user whether they have pulled the working branch (commit `c6e8ab6` or later) and rerun the small ad hoc export (section 17, step 3, for example `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox`; the first attempt returned zero messages, section 25.1), and whether they have answered Q-08 (the Outlook-displayed time of the newest message), collect the results listed there (folder summary line, Outlook count for the same days, three `date:` values with Outlook's times, `sender_smtp_source` counts, any warnings, the latest manifest), and follow the "Recommended Next-Step Sequence" in section 17 to fix any discrepancies. Also ask Q-07 (how far back the first stateful export should reach) if still unanswered.
+> Your immediate task is to ask the user to update to commit `f89ad57` or later (their network blocks `git clone` from GitHub, so a zip of the branch was used before), rerun the small ad hoc export from a regular, non-elevated shell, and confirm the `date:` values now end in `-04:00` (they previously read `+00:00`); then settle Q-07 (how far back the first stateful export should reach), run the first stateful export, and test the real Task Scheduler task (section 17).
 >
 > Preserve the following confirmed decisions: cleaning is conservative by default; ad hoc CLI runs do not change `state.json` unless `--update-state`; `sender` keeps its old meaning and `sender_smtp_source` explains it; all Outlook access stays in `outlook_adapter.py`; `html2text` stays opt-in; exit codes are 0 clean, 1 fatal, 2 finished with failures, 3 lock held, 4 time limit; do not add original real names back into any tracked file; use merge commits and pin the head SHA when merging.
 >
@@ -822,3 +852,31 @@ The assistant supplied a read-only script (`diag_restrict.py`, not committed) th
 Interpretation: the mailbox, regional format and date string were fine; the tool's run received no items from the filtered collection although Outlook counted 22. The diagnostic never enumerated the filtered collection, so the exact mechanism remains unconfirmed (F-12). The timezone label is wrong for this machine (F-13).
 
 **Recommended next step (given to the user on 2026-10-07):** pull the working branch, rerun `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox`, and send back the new folder summary line (now with `scanned` and `newest_seen`) plus the answer to Q-08. Then check dates, `sender_smtp_source` counts and the manifest as listed above.
+
+### 25.3 Rerun from an Administrator shell failed to connect (user-reported, 2026-10-07 00:42 local)
+
+The first rerun on the fixed code (unzipped to `C:\code\test\fix\outlook-To-MD`; a `Select-String` check showed `EmptyEnumeration` present at the expected lines) failed before any mail was read: `pywintypes.com_error (-2147221021, 'Operation unavailable')`, then `(-2146959355, 'Server execution failed')` from `win32com.client.Dispatch("Outlook.Application")`. The user's Python was 3.14 (CI covers 3.9 and 3.12; no problem seen so far). The user then confirmed the cause: they had been running in an Administrator shell. See P-07, D-24.
+
+### 25.4 Successful ad hoc rerun (user-reported, 2026-10-07 00:51 local)
+
+After opening a regular (non-elevated) shell and rerunning `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox` on commit `0882204`, the log showed:
+
+```text
+2026-10-07 00:50:59,916 INFO Starting outlook_export 0.5.0 (pid 17260) [ad hoc: state will not be saved]
+2026-10-07 00:51:01,279 INFO [inbox] window 2026-10-05 00:00:00 -> 2026-10-07 00:00:00 | scanned=23 newest_seen=2026-10-06T19:05:33.386000 | written=22 dupes_skipped=0 filtered_out=0 non_mail_skipped=0 failed=0
+2026-10-07 00:51:01,280 INFO Run finished cleanly.
+```
+
+22 files were written, matching Outlook's 22 messages for the two days. `scanned=23` is the 22 in-window messages plus the one older message that ended the scan. The run took about 1.4 seconds. The same log also shows two `--check` runs at 00:12 and 00:13 (inbox 4891, sent 1216; see F-14). The user's `--check` runs on the fixed code logged each line once.
+
+### 25.5 Exported files: dates and sender sources (user-reported, 2026-10-07)
+
+The assistant supplied a PowerShell table command that prints only the filename prefix, the `date:` line and the `sender_smtp_source:` line per file, so no subjects, names or addresses were shared. Results for all 22 files:
+
+- Every `date:` ended in `+00:00` (for example `"2026-10-06T19:05:33.386000+00:00"`), which is wrong for an Eastern machine (F-13).
+- The filename timestamps matched the clock values (for example `20261006_190533_inbox`).
+- Messages ranged from `2026-10-05T06:20:25` to `2026-10-06T19:05:33`.
+- `sender_smtp_source`: 16 `message_property`, 6 `smtp_address`, 0 `exchange_user`, 0 `address_entry_property`, 0 `unresolved`.
+- The user reported Outlook displaying the newest message as `Tue 10/6/2026 7:05 PM`, answering Q-08.
+
+**Recommended next step (given to the user on 2026-10-07):** an updated zip containing commit `f89ad57` or later; after unzipping it, rerun the same ad hoc export and confirm `date:` ends in `-04:00`. Then settle Q-07 and run the first stateful export from a regular shell.
