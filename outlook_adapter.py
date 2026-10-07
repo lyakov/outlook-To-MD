@@ -129,24 +129,64 @@ def connect():
     return win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
 
 
-def build_restrict(date_prop, start_dt, end_dt):
-    """Outlook Items.Restrict filter. Uses a 12-hour clock to match the AM/PM marker; the
-    previous 24-hour + AM/PM mix produced strings like '14:30 PM'. Resolution is one minute."""
-    fmt = "%m/%d/%Y %I:%M %p"
-    return f"{date_prop} >= '{start_dt.strftime(fmt)}' AND {date_prop} < '{end_dt.strftime(fmt)}'"
+class EmptyEnumeration(Exception):
+    """A folder reports items but enumerating it returned none. Treated as a failed scan, never
+    as 'no new mail', so an empty read cannot silently advance the sync."""
 
 
-def date_property(folder_label):
-    return "[ReceivedTime]" if folder_label == "inbox" else "[SentOn]"
+def clock_value(dt):
+    """The wall-clock value of an Outlook date, without its tzinfo. pywin32 labels Outlook dates
+    with a timezone (observed: 'GMT Standard Time' on a machine set to Eastern) that does not
+    describe the value, so the label is ignored and the value is compared as local time."""
+    return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) is not None else dt
 
 
-def query_folder(namespace, folder_label, start_dt, end_dt):
-    """Returns an iterable of the folder's items in [start_dt, end_dt), newest first."""
+def query_folder(namespace, folder_label, start_dt, end_dt, stats=None):
+    """Returns an iterator over the folder's items received (Inbox) or sent (Sent Items) in
+    [start_dt, end_dt), newest first. Naive local datetimes in, naive local wall-clock compared.
+
+    The window is applied here, in Python, over the folder sorted newest first, stopping at the
+    first item older than `start_dt`. Outlook's own date filter (Items.Restrict with a date
+    string) is deliberately not used: its date strings depend on regional settings, and on the
+    reference machine the filtered collection reported a correct Count but enumerating it
+    produced nothing. Items whose date cannot be read are still yielded, so the caller records
+    the problem instead of the item vanishing.
+
+    `stats` (a dict, optional) is filled in as the iterator runs: `scanned` (items read from the
+    folder, including the one that ended the scan) and `newest` (received time of the newest
+    readable item). The folder is opened immediately, so access errors surface at the call."""
+    stats = stats if stats is not None else {}
+    stats.update(scanned=0, newest=None)
     folder = namespace.GetDefaultFolder(OUTLOOK_FOLDER_IDS[folder_label])
     items = folder.Items
-    date_prop = date_property(folder_label)
-    items.Sort(date_prop, True)  # descending
-    return items.Restrict(build_restrict(date_prop, start_dt, end_dt))
+    date_name = "ReceivedTime" if folder_label == "inbox" else "SentOn"
+    items.Sort(f"[{date_name}]", True)  # newest first
+    return _iterate_window(items, date_name, start_dt, end_dt, stats)
+
+
+def _iterate_window(items, date_name, start_dt, end_dt, stats):
+    for item in items:
+        stats["scanned"] += 1
+        try:
+            when = clock_value(getattr(item, date_name))
+        except Exception:
+            yield item          # cannot be dated: let the caller report it
+            continue
+        if stats["newest"] is None:
+            stats["newest"] = when
+        if when >= end_dt:
+            continue            # newer than the window
+        if when < start_dt:
+            break               # sorted newest first: everything after this is older too
+        yield item
+    if stats["scanned"] == 0:
+        try:
+            reported = int(items.Count)
+        except Exception:
+            reported = 0
+        if reported > 0:
+            raise EmptyEnumeration(
+                f"the folder reports {reported} items but enumerating it returned none")
 
 
 def preflight(namespace, folder_labels):

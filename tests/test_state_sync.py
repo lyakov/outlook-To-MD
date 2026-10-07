@@ -126,14 +126,13 @@ def test_overlap_window_exports_late_arriving_older_message(cfg):
     now = datetime.now()
     state = oe.new_state()
     state["watermarks"]["inbox"] = iso(now - timedelta(minutes=30))
-    late = FakeMailItem("LATE", received=now - timedelta(minutes=100))  # older than watermark
-    ns = FakeNamespace(inbox=[late])
+    late = FakeMailItem("LATE", received=now - timedelta(minutes=100))      # older than watermark
+    beyond = FakeMailItem("BEYOND", received=now - timedelta(minutes=30 + oe.CONFIG["OVERLAP_BUFFER_MINUTES"] + 30))
+    ns = FakeNamespace(inbox=[late, beyond])
     counts = oe.process_folder(ns, "inbox", make_args(), state)
-    assert counts["written"] == 1
-    # The scan really did reach back past the watermark
-    restrict = ns.folders[6].Items.restrict_calls[0]
-    start = datetime.strptime(restrict.split("'")[1], "%m/%d/%Y %I:%M %p")
-    assert start <= now - timedelta(minutes=30 + oe.CONFIG["OVERLAP_BUFFER_MINUTES"] - 1)
+    assert counts["written"] == 1 and set(state["processed_ids"]["inbox"]) == {"LATE"}
+    # The scan reached back past the watermark by the overlap, and stopped at the first older item
+    assert counts["scanned"] == 2
 
 
 def test_pruning_is_time_based_and_keeps_recent_ids(cfg):
@@ -154,14 +153,6 @@ def test_end_date_is_inclusive_of_the_whole_day(cfg):
     _, end_dt = oe.resolve_date_bounds("inbox", args, state)
     assert end_dt == datetime(2026, 8, 19, 0, 0)
     assert late_on_end_day.ReceivedTime < end_dt
-
-
-def test_restrict_uses_twelve_hour_clock_with_am_pm():
-    s = adapter.build_restrict("[ReceivedTime]", datetime(2026, 8, 18, 14, 30), datetime(2026, 8, 19, 0, 5))
-    assert "08/18/2026 02:30 PM" in s
-    assert "08/19/2026 12:05 AM" in s
-    assert "14:30" not in s
-    assert "< '" in s  # end bound is exclusive
 
 
 # ---------------------------------------------------------------- ad hoc runs vs. state

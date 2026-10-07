@@ -560,7 +560,8 @@ def process_folder(outlook_ns, folder_label, args, state):
     with zero failures."""
     now = datetime.now()
     start_dt, end_dt = resolve_date_bounds(folder_label, args, state, now)
-    restricted = adapter.query_folder(outlook_ns, folder_label, start_dt, end_dt)
+    scan_stats = {}
+    restricted = adapter.query_folder(outlook_ns, folder_label, start_dt, end_dt, scan_stats)
 
     sender_filters = args.sender_filters if args.sender_filters else CONFIG["SENDER_FILTERS"]
     subject_filter = args.subject if args.subject is not None else CONFIG["SUBJECT_FILTER"]
@@ -650,8 +651,12 @@ def process_folder(outlook_ns, folder_label, args, state):
         processed_ids = prune_processed_ids(processed_ids, new_watermark)
     state.setdefault("processed_ids", {})[folder_label] = processed_ids
 
-    log.info("[%s] window %s -> %s | written=%d dupes_skipped=%d filtered_out=%d "
-             "non_mail_skipped=%d failed=%d", folder_label, start_dt, end_dt, counts["written"],
+    counts["scanned"] = scan_stats.get("scanned", 0)
+    newest = scan_stats.get("newest")
+    counts["newest_seen"] = newest.isoformat() if newest else None
+    log.info("[%s] window %s -> %s | scanned=%d newest_seen=%s | written=%d dupes_skipped=%d "
+             "filtered_out=%d non_mail_skipped=%d failed=%d", folder_label, start_dt, end_dt,
+             counts["scanned"], counts["newest_seen"], counts["written"],
              counts["dupes_skipped"], counts["filtered_out"], counts["non_mail_skipped"],
              counts["failed"])
     if counts["filtered_unresolved_sender"]:

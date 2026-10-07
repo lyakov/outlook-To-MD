@@ -150,28 +150,46 @@ class RaisingItem:
 
 
 class FakeItems:
-    def __init__(self, items):
-        self._items = items
-        self.restrict_calls = []
+    """An Outlook Items collection. Sort() really sorts (undatable items go last), iteration and
+    Count work, and Restrict() always returns an EMPTY collection: the tool must not depend on
+    Outlook's date filter, so any code that used it would find nothing and fail the tests."""
+
+    def __init__(self, items, enumerates=True):
+        self._items = list(items)
+        self._enumerates = enumerates
+        self.Count = len(self._items)       # tests may override, e.g. a folder that reports items
+        self.restrict_calls = []            # but enumerates none
 
     def Sort(self, prop, descending):
-        pass
+        name = prop.strip("[]")
+
+        def key(item):
+            try:
+                value = getattr(item, name)
+                return value.replace(tzinfo=None) if getattr(value, "tzinfo", None) else value
+            except Exception:
+                return datetime.min
+
+        self._items.sort(key=key, reverse=bool(descending))
+
+    def __iter__(self):
+        return iter(self._items if self._enumerates else [])
 
     def Restrict(self, restriction):
         self.restrict_calls.append(restriction)
-        return list(self._items)
+        return []
 
 
 class FakeFolder:
-    def __init__(self, items):
-        self.Items = FakeItems(items)
+    def __init__(self, items, enumerates=True):
+        self.Items = FakeItems(items, enumerates)
 
 
 class FakeNamespace:
     """GetDefaultFolder(6) = Inbox, GetDefaultFolder(5) = Sent Items."""
 
-    def __init__(self, inbox=(), sent=()):
-        self.folders = {6: FakeFolder(list(inbox)), 5: FakeFolder(list(sent))}
+    def __init__(self, inbox=(), sent=(), inbox_enumerates=True):
+        self.folders = {6: FakeFolder(list(inbox), inbox_enumerates), 5: FakeFolder(list(sent))}
 
     def GetDefaultFolder(self, folder_id):
         return self.folders[folder_id]

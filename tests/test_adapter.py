@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -334,15 +334,83 @@ def test_main_exits_cleanly_without_pywin32(monkeypatch):
     assert oe.main() == 1
 
 
-def test_query_folder_builds_restrict_and_sorts():
-    ns = FakeNamespace(inbox=[FakeMailItem("E1")])
-    items = adapter.query_folder(ns, "inbox", datetime(2026, 8, 18, 14, 30), datetime(2026, 8, 19, 9, 0))
-    assert len(list(items)) == 1
-    restrict = ns.folders[6].Items.restrict_calls[0]
-    assert "[ReceivedTime] >= '08/18/2026 02:30 PM'" in restrict and "< '08/19/2026 09:00 AM'" in restrict
-    ns.GetDefaultFolder(5)
-    adapter.query_folder(ns, "sent", datetime(2026, 8, 18), datetime(2026, 8, 19))
-    assert "[SentOn]" in ns.folders[5].Items.restrict_calls[0]
+WIN_START, WIN_END = datetime(2026, 10, 5, 0, 0), datetime(2026, 10, 7, 0, 0)
+
+
+def _ids(iterable):
+    return [item.EntryID for item in iterable]
+
+
+def test_window_is_applied_in_python_start_inclusive_end_exclusive():
+    items = [
+        FakeMailItem("AFTER", received=datetime(2026, 10, 7, 0, 0, 1)),
+        FakeMailItem("AT_END", received=datetime(2026, 10, 7, 0, 0, 0)),         # excluded
+        FakeMailItem("LATE_END_DAY", received=datetime(2026, 10, 6, 23, 59, 59)),
+        FakeMailItem("MID", received=datetime(2026, 10, 6, 9, 0)),
+        FakeMailItem("AT_START", received=datetime(2026, 10, 5, 0, 0, 0)),       # included
+        FakeMailItem("BEFORE", received=datetime(2026, 10, 4, 23, 59, 59)),
+    ]
+    ns = FakeNamespace(inbox=items)
+    stats = {}
+    got = _ids(adapter.query_folder(ns, "inbox", WIN_START, WIN_END, stats))
+    assert got == ["LATE_END_DAY", "MID", "AT_START"]                            # newest first
+    assert stats["scanned"] == 6 and stats["newest"] == datetime(2026, 10, 7, 0, 0, 1)
+
+
+def test_scan_stops_at_the_first_item_older_than_the_window():
+    items = [FakeMailItem(f"OLD{i}", received=datetime(2026, 9, 1) - timedelta(days=i)) for i in range(50)]
+    items.append(FakeMailItem("IN", received=datetime(2026, 10, 6, 12, 0)))
+    stats = {}
+    assert _ids(adapter.query_folder(FakeNamespace(inbox=items), "inbox", WIN_START, WIN_END, stats)) == ["IN"]
+    assert stats["scanned"] == 2                    # IN, then the first old one; the other 49 never read
+
+
+def test_outlook_date_filter_is_never_used_and_cannot_hide_mail():
+    ns = FakeNamespace(inbox=[FakeMailItem("E1", received=datetime(2026, 10, 6, 8, 0))])
+    assert _ids(adapter.query_folder(ns, "inbox", WIN_START, WIN_END)) == ["E1"]
+    assert ns.folders[6].Items.restrict_calls == []   # the fake's Restrict returns nothing at all
+
+
+def test_sent_folder_window_uses_sent_time():
+    item = FakeMailItem("S1", received=datetime(2020, 1, 1))
+    item.SentOn = datetime(2026, 10, 6, 10, 0)
+    ns = FakeNamespace(sent=[item])
+    assert _ids(adapter.query_folder(ns, "sent", WIN_START, WIN_END)) == ["S1"]
+    assert _ids(adapter.query_folder(ns, "sent", datetime(2020, 1, 1), datetime(2020, 1, 2))) == []
+
+
+def test_timezone_label_is_ignored_and_the_clock_value_is_compared():
+    # pywin32 labelled a local 19:05 as London time. The value is compared as the local clock.
+    from datetime import timezone
+    labelled = datetime(2026, 10, 6, 19, 5, 33, tzinfo=timezone.utc)
+    assert adapter.clock_value(labelled) == datetime(2026, 10, 6, 19, 5, 33)
+    assert adapter.clock_value(datetime(2026, 10, 6, 19, 5)) == datetime(2026, 10, 6, 19, 5)
+    ns = FakeNamespace(inbox=[FakeMailItem("TZ", received=labelled)])
+    assert _ids(adapter.query_folder(ns, "inbox", WIN_START, WIN_END)) == ["TZ"]
+    assert _ids(adapter.query_folder(ns, "inbox", datetime(2026, 10, 6, 19, 6), WIN_END)) == []
+
+
+def test_undatable_items_are_yielded_not_dropped():
+    ns = FakeNamespace(inbox=[FakeMailItem("OK", received=datetime(2026, 10, 6, 9, 0)),
+                              FakeMailItem("NODATE", fail=("ReceivedTime",))])
+    assert sorted(_ids(adapter.query_folder(ns, "inbox", WIN_START, WIN_END))) == ["NODATE", "OK"]
+
+
+def test_folder_that_reports_items_but_enumerates_none_is_an_error_not_an_empty_result():
+    ns = FakeNamespace(inbox=[FakeMailItem("E1"), FakeMailItem("E2")], inbox_enumerates=False)
+    with pytest.raises(adapter.EmptyEnumeration):
+        list(adapter.query_folder(ns, "inbox", WIN_START, WIN_END))
+    empty = FakeNamespace()                           # a genuinely empty folder is fine
+    assert list(adapter.query_folder(empty, "inbox", WIN_START, WIN_END)) == []
+
+
+def test_access_errors_surface_when_the_folder_is_opened():
+    class Broken(FakeNamespace):
+        def GetDefaultFolder(self, folder_id):
+            raise RuntimeError("store offline")
+
+    with pytest.raises(RuntimeError):
+        adapter.query_folder(Broken(), "inbox", WIN_START, WIN_END)
 
 
 # --------------------------------------------------------------------------------------------

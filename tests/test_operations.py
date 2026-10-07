@@ -598,3 +598,43 @@ def test_console_comes_back_when_the_log_file_is_unusable_even_without_console(t
     assert "console only" in capsys.readouterr().err        # the problem is never silent
     kinds = [type(h).__name__ for h in ops.log.handlers if getattr(h, ops._HANDLER_TAG, False)]
     assert kinds == ["StreamHandler"]
+
+
+# --------------------------------------------------------------------------------------------
+# Regression: a run that found nothing used to report "finished cleanly" on a real mailbox
+# --------------------------------------------------------------------------------------------
+
+def test_mail_in_the_window_is_exported_even_though_outlooks_date_filter_returns_nothing(monkeypatch):
+    now = datetime.now()
+    items = [FakeMailItem(f"M{i}", received=now - timedelta(hours=i + 1)) for i in range(22)]
+    ns = FakeNamespace(inbox=items)
+    code = run_main(monkeypatch, ns, ["--folders", "inbox", "--start", (now - timedelta(days=2)).strftime("%Y-%m-%d"),
+                                      "--end", now.strftime("%Y-%m-%d")])
+    assert code == 0
+    assert len(os.listdir(cfg_path("OUTPUT_DIR"))) == 22
+    assert ns.folders[6].Items.restrict_calls == []
+    (m,) = manifests()
+    inbox = m["folders"]["inbox"]
+    assert inbox["written"] == 22 and inbox["scanned"] >= 22 and inbox["newest_seen"]
+
+
+def test_folder_that_enumerates_nothing_is_a_failed_run_not_a_clean_one(monkeypatch, caplog):
+    caplog.set_level(logging.ERROR)
+    ns = FakeNamespace(inbox=[fresh_item("E1"), fresh_item("E2")], inbox_enumerates=False)
+    code = run_main(monkeypatch, ns, ["--folders", "inbox"])
+    assert code == ops.EXIT_FAILURES
+    assert any("enumerating it returned none" in r.getMessage() for r in caplog.records)
+    (m,) = manifests()
+    assert m["status"] == "completed_with_failures"
+    assert m["folders"]["inbox"]["watermark_advanced"] is False
+    state = oe.load_state(cfg_path("STATE_FILE"))
+    assert "inbox" not in state["watermarks"]          # the sync baseline did not move
+
+
+def test_summary_line_shows_what_was_scanned(monkeypatch):
+    now = datetime.now()
+    ns = FakeNamespace(inbox=[FakeMailItem("A", received=now - timedelta(minutes=5)),
+                              FakeMailItem("B", received=now - timedelta(days=90))])
+    assert run_main(monkeypatch, ns, ["--folders", "inbox"]) == 0
+    log = _log_text()
+    assert "scanned=2" in log and "newest_seen=" in log and "written=1" in log
