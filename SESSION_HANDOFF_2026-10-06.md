@@ -13,7 +13,7 @@
 - **Current overall status:** Ready for next step. All code work approved by the user is merged to `master`. The remaining work needs a real Windows machine with Outlook and a few user decisions.
 - **Recommended starting point for the next AI:** read sections 16 and 17, then ask the user whether the Windows validation (`python outlook_export.py --check`, then a manual run on a few days of mail) has been done and what it showed.
 
-The session began with a request to review the whole repository and recommend exactly five improvements. The user then approved them in stages, and each was implemented, tested locally, pushed to a branch, opened as a pull request, watched through CI, and merged only when the user said so. After the five improvements, three follow-up changes were made at the user's request: an MIT license, an opt-in `html2text` dependency, and a history rewrite. The tool has never been run against a real Outlook mailbox in this session.
+The session began with a request to review the whole repository and recommend exactly five improvements. The user then approved them in stages, and each was implemented, tested locally, pushed to a branch, opened as a pull request, watched through CI, and merged only when the user said so. After the five improvements, three follow-up changes were made at the user's request: an MIT license, an opt-in `html2text` dependency, and a history rewrite. No export has been run against a real mailbox by the assistant. After the main work, the user ran the read-only `--check` on their own Windows machine and it passed (section 25); real-mailbox exports are still untested.
 
 ---
 
@@ -169,7 +169,7 @@ Execution path: CLI parse and CONFIG validation -> logging setup -> pywin32 chec
 ### Environment
 
 - **Intended runtime:** Windows, classic Outlook desktop (COM via `pywin32`), Python 3.9+, Task Scheduler in user context.
-- **Session environment:** Linux cloud container, Python 3.13, no Outlook, no Windows. Nothing was run against a real mailbox.
+- **Session environment:** Linux cloud container, Python 3.13, no Outlook, no Windows. Nothing was run against a real mailbox in this container. (The user separately ran `--check` on a real Windows and Outlook machine, see section 25.)
 - **GitHub access in the session:** MCP GitHub tools only (no `gh` CLI). Git over HTTPS worked for pushes. Branch deletion was refused with HTTP 403 (see P-01).
 - **CI:** GitHub Actions, `ubuntu-latest` and `windows-latest`, Python 3.9 and 3.12, plus two jobs without `html2text`.
 
@@ -244,6 +244,7 @@ python -m pytest -q
 ### Current Implementation Status
 
 - **Works (verified with fakes and CI, no real Outlook):** everything described in section 5.
+- **Real Windows and Outlook (user-reported, section 25):** `--check` passed: pywin32 import, Outlook connection, both folders read (inbox 4942 items, sent 1221 items), output, state, manifest and lock locations usable. No export has been run there yet.
 - **Partially verified:** CI runs the full test suite on Windows with real `pywin32` installed, which also exercises the Windows process-check code in `ops.pid_alive`; nothing exercises a real Outlook.
 - **Not merged:** this handoff file exists only on the working branch.
 - **Not implemented / not done:** the proposed package split into `outlook_to_md/`; support for folders other than Inbox and Sent Items; attachment content extraction; any real-mailbox run; log shipping or alerting beyond exit codes.
@@ -347,7 +348,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ## 11. Constraints
 
-- **No real Outlook in the session environment:** all Outlook behavior was tested against fakes. Practical effect: the Windows validation list in section 18 is mandatory before trusting the tool.
+- **No real Outlook in the session environment:** all Outlook behavior was tested against fakes, apart from the single user-run `--check` reported in section 25. Practical effect: the Windows validation list in section 18 is mandatory before trusting the tool.
 - **GitHub access limits:** the session could create and merge pull requests and push branches, but a branch deletion over Git returned HTTP 403, and the GitHub tool set has no branch deletion. Practical effect: the stale remote branch must be deleted by the user.
 - **GitHub keeps pull request refs:** the old commits behind `refs/pull/1/head` and `refs/pull/2/head` cannot be changed by the assistant.
 - **Outlook security prompt:** programmatic access may trigger a dialog that blocks COM calls; an unattended task would hang without the watchdog. Practical effect: run `--check` interactively first and confirm organizational trust settings.
@@ -438,6 +439,14 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 **Description:** the first attempt used `lyakhov` instead of `lyakov` and was refused as an unconfigured repository.
 **Current status:** resolved; the correct owner is `lyakov`.
 
+### Problem P-05: Every `--check` line is printed twice
+
+**Description:** in the user's Windows output (section 25) each `[OK]` line appears once plain and once with a timestamp and `INFO`.
+**Observed symptoms:** duplicate console lines; the log file only has the timestamped copy.
+**Likely cause (code reading, not yet fixed):** `run_check` in `outlook_export.py` prints each line and also logs it, and the console log handler writes the log line to stderr as well.
+**Current status:** cosmetic, unfixed. The user was offered a small separate fix and has not yet asked for it.
+**Recommended next diagnostic step:** none needed; either log only, or print only and send the log copy to the file handler only. Update the `capsys`-based tests in `tests/test_operations.py` accordingly.
+
 ---
 
 ## 14. Open Questions
@@ -450,8 +459,8 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
   - Why it matters: the real names remain reachable.
   - Who may know: the user.
   - Current assumption: not decided.
-- **Q-03:** How do the exports behave on the real mailbox (date filter parsing, `ReceivedTime` timezone label, sender resolution rate, security prompt)?
-  - Why it matters: these were never exercised.
+- **Q-03:** How do the exports behave on the real mailbox (date filter parsing, `ReceivedTime` timezone label, sender resolution rate)?
+  - Why it matters: exports have never been exercised on a real mailbox. Only `--check` has run (section 25); it showed no security prompt in an interactive session.
   - Who may know: the user, after running on Windows.
   - Current assumption: the code is correct on the points listed in section 18.
 - **Q-04:** Is Python 3.8 support needed?
@@ -462,6 +471,10 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
   - Current assumption: no; it was left unchanged because it is the owner's identity.
 - **Q-06:** What cadence and scope will the scheduled task use (folders, filters, cleaning flags)?
   - Current assumption: default recurring run with no flags and cleaning off.
+- **Q-07:** How far back should the first stateful export reach?
+  - Why it matters: a normal first run (no ad hoc flags) uses `DEFAULT_LOOKBACK_DAYS = 30` for both folders and then saves state; older mail would need ad hoc backfill runs.
+  - Who may know: the user. Asked on 2026-10-07; unanswered when this record was updated.
+  - Current assumption (recommendation, not a decision): set `DEFAULT_LOOKBACK_DAYS` to about 7 for the first stateful run, review the result, then backfill older mail with ad hoc `--start` runs, which leave the scheduled sync's state untouched.
 
 ---
 
@@ -473,7 +486,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 | R-02 | `ReceivedTime` from `pywin32` carries a misleading timezone label; code strips it | Medium | Medium | Verify a few messages' times against Outlook |
 | R-03 | The two MAPI properties for sender resolution behave differently on the real Exchange tenant; many senders stay `unresolved` | Medium | Medium | Run a sample, review `sender_smtp_source` counts and `filtered_unresolved_sender` |
 | R-04 | Cleaning heuristics delete or retain the wrong text on real mail | Medium | High if enabled unattended | Keep cleaning off in the scheduled task until validated on a sample; use `--keep-raw always` during a pilot |
-| R-05 | Outlook security prompt blocks the scheduled task | Medium | High | `--check` interactively; confirm Trust Center and policy; watchdog stops hung runs (exit 4) |
+| R-05 | Outlook security prompt blocks the scheduled task | Medium (lower after the interactive `--check` showed no prompt) | High | The user's `--check` passed in an interactive session with no prompt; the Task Scheduler context has not been tested. Test the actual scheduled task; watchdog stops hung runs (exit 4) |
 | R-06 | Watchdog or lock behaves differently on real Windows (process check via ctypes) | Low | Medium | Test overlapping runs and a killed run on Windows |
 | R-07 | Old real names remain reachable on GitHub via pull request refs | High | Medium (depends on audience) | Decision on Q-02 |
 | R-08 | Ownership or policy blocks the MIT license | Unknown | High | Resolve Q-01 before any public release |
@@ -488,7 +501,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ### Immediate Next Actions
 
-1. Ask the user to run the Windows validation (section 17, steps 1 to 6) and report results.
+1. `--check` already passed on the user's Windows machine (section 25). Ask the user to run the small ad hoc export (section 17, step 3) and report the results listed there.
 2. Ask the user what to do with the working branch `claude/vigilant-mccarthy-rxubsu`: it now holds only the handoff file. Options: keep it as the record's home, merge it through a pull request (only if the user asks), or delete the branch (branch deletion over Git was refused with HTTP 403 in this session, so the user would use the GitHub interface).
 3. Get answers to Q-01 and Q-02.
 
@@ -511,8 +524,8 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ## 17. Recommended Next-Step Sequence
 
-1. Confirm with the user whether the tool has been run on Windows and obtain the `--check` output and any run manifest from `RUNS_DIR`.
-2. On Windows, run `python outlook_export.py --check` as the scheduled-task user; approve any Outlook prompt; confirm folder counts look right.
+1. DONE (user-reported, section 25): the `--check` output was supplied.
+2. DONE (user-reported, section 25): `python outlook_export.py --check` passed on Windows in an interactive session with no prompt; folder counts looked right. Still untested: running as the actual Task Scheduler task.
 3. Run `python outlook_export.py --start <date> --end <date> --folders inbox` over a small known range (ad hoc, so state is untouched). Compare the exported file count with Outlook for the same range, including a message late in the end day (checks R-01 and `--end` inclusivity).
 4. Inspect several files: `date` values against Outlook (R-02), `sender` and `sender_smtp_source` for internal Exchange senders (R-03), `bcc` on sent mail, and YAML validity with a parser.
 5. Run a normal `python outlook_export.py` (state-saving), then a second run; confirm the second run writes nothing new and the manifest shows `watermark_advanced: true`.
@@ -528,6 +541,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 ### Tests already performed
 
 - **Local:** 209 tests pass with `html2text` installed; 208 pass and 1 is skipped without it (the skipped test requires the package).
+- **Windows with real Outlook (user-reported, 2026-10-06 23:35 local time):** `--check` passed. Details in section 25.
 - **CI:** all jobs passed on pull requests #1, #2 and #3, including Windows with real `pywin32` and the without-`html2text` jobs.
 - **Mutation checks:** for each improvement, the code was deliberately broken in several ways and the tests confirmed to fail (for example: dropping the unresolved-filter counter, disabling the recipient cache, treating a dead PID as alive, removing the token check on lock release, returning exit 0 on failures, letting `--check` quarantine a corrupt state file, making ad hoc runs take the lock). One mutation (removing a guard already covered by a surrounding `try/except`) survived because it was behaviorally equivalent.
 - **History rewrite verification:** see Item 10.
@@ -539,7 +553,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 - Timezone label on `ReceivedTime` values.
 - Sender resolution on internal Exchange mail, including a departed user, and the rate of `unresolved`.
 - `--resolve-recipients` speed and correctness on a small range.
-- Security-prompt behavior and the watchdog (exit code 4, manifest status `timeout`, lock released).
+- Security-prompt behavior when run as a Task Scheduler task (no prompt appeared during the interactive `--check`) and the watchdog (exit code 4, manifest status `timeout`, lock released).
 - Overlapping scheduled runs (exit code 3) and recovery from a killed run (lock taken over).
 - Cleaning quality on real messages (replies, forwards, signatures, disclaimers, non-English mail).
 
@@ -642,7 +656,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 - The next AI may not have access to the repository files, the scratch-area backup bundle, or the session's tools.
 - The repository may have changed since `db0770d`; run `git fetch` and inspect before editing.
-- Nothing has been run against a real Outlook mailbox. Do not describe Outlook, Exchange or Task Scheduler behavior as verified.
+- Only `--check` has been run against a real Outlook (user-reported, section 25). No export, no date filtering, no sender resolution and no Task Scheduler run has been verified. Do not describe Outlook, Exchange or Task Scheduler behavior as verified beyond that.
 - The cleaning rules have only been tested on constructed samples.
 - The MIT license's ownership has not been confirmed (Q-01).
 - Old commits containing the removed names may still be reachable on GitHub (Q-02).
@@ -661,9 +675,9 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 >
 > The current objective is to get the tool validated on a real Windows machine with Outlook and, if the user approves, ready for scheduled use.
 >
-> The work currently stands at: all five approved improvements, an MIT license and the opt-in `html2text` change are merged to `master` (local `master` was at `db0770d`), 209 tests pass locally and CI is green on Windows and Linux, but nothing has ever been run against real Outlook or Exchange.
+> The work currently stands at: all five approved improvements, an MIT license and the opt-in `html2text` change are merged to `master` (local `master` was at `db0770d`), 209 tests pass locally and CI is green on Windows and Linux, and the user-reported `--check` passed on a real Windows and Outlook machine (inbox 4942 items, sent 1221 items), but no export has ever been run against a real mailbox.
 >
-> Your immediate task is to ask the user whether `python outlook_export.py --check` and a manual run have been done, collect the outputs (console output, `RUNS_DIR` manifests, a few exported files), and follow the "Recommended Next-Step Sequence" in section 17 to fix any discrepancies.
+> Your immediate task is to ask the user whether the small ad hoc export (section 17, step 3, for example `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox`) has been run, collect the results listed there (folder summary line, Outlook count for the same days, three `date:` values with Outlook's times, `sender_smtp_source` counts, any warnings, the latest manifest), and follow the "Recommended Next-Step Sequence" in section 17 to fix any discrepancies. Also ask Q-07 (how far back the first stateful export should reach) if still unanswered.
 >
 > Preserve the following confirmed decisions: cleaning is conservative by default; ad hoc CLI runs do not change `state.json` unless `--update-state`; `sender` keeps its old meaning and `sender_smtp_source` explains it; all Outlook access stays in `outlook_adapter.py`; `html2text` stays opt-in; exit codes are 0 clean, 1 fatal, 2 finished with failures, 3 lock held, 4 time limit; do not add original real names back into any tracked file; use merge commits and pin the head SHA when merging.
 >
@@ -674,3 +688,54 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 > Do not open a pull request, merge, force-push, delete a branch or rewrite history unless the user explicitly asks. Start new work from a fresh branch off `master`.
 >
 > Continue from the "Recommended Next-Step Sequence" unless the user gives different instructions.
+
+---
+
+## 25. Addendum: Windows `--check` result (user-reported)
+
+- **Source:** pasted into the session by the user on 2026-10-07. The check ran on 2026-10-06 at about 23:35 local time (time zone of the user's machine not stated). The assistant did not observe the machine; treat this as user-reported.
+- **Command (inferred from the output, not stated by the user):** `python outlook_export.py --check`, run interactively on Windows with classic Outlook.
+- **Result:** `Check passed.`
+
+Output, each line shown once (see P-05: every line appeared twice, once plain and once timestamped):
+
+```text
+[OK] outlook_export 0.5.0
+[OK] Outlook connection; inbox: 4942 items, sent: 1221 items
+[OK] output folder writable: C:\OutlookExport\markdown
+[OK] state file readable: C:\OutlookExport\state.json (watermarks: none yet; remembered ids: none)
+[OK] run manifests folder usable: C:\OutlookExport\runs
+[OK] lock file folder usable: C:\OutlookExport
+Check passed.
+```
+
+**What this establishes**
+- `pywin32` imports and connects to Outlook on the user's machine; both default folders are readable (inbox 4942 items, sent 1221 items).
+- The log timestamps show the Outlook connection and folder read took about 4 seconds (23:35:33 to 23:35:37). No security prompt blocked it, so programmatic access worked in that interactive session.
+- All default paths under `C:\OutlookExport` are usable; no state file existed yet (`watermarks: none yet`), so the first stateful run starts fresh.
+- Tool version 0.5.0 was the version running.
+
+**What it does not establish**
+- Nothing was exported, so date-window handling, `date:` timestamps and timezone labels, sender resolution, recipients, cleaning and `--end` inclusivity are all still unverified.
+- It ran in an interactive session, not as a Task Scheduler task, so behavior under the scheduled-task user and logon settings is unverified.
+- It does not show the Outlook version or whether the account is Exchange or something else.
+
+**Observed defect:** duplicated output lines (P-05). Cosmetic.
+
+**Recommended next step (given to the user on 2026-10-07, not yet confirmed done):** a small ad hoc export that leaves `state.json` untouched and takes no lock:
+
+```powershell
+python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox
+```
+
+Then check: (1) file count against Outlook's count for those two days (non-mail items are reported as `non_mail_skipped`); (2) a message late on 2026-10-06 is present and nothing from 2026-10-07 is; (3) three files' `date:` values against Outlook's received times, with no odd `+00:00` suffix; (4) `sender_smtp_source` distribution; (5) the folder summary line (`written=... failed=...`) and the newest manifest in `C:\OutlookExport\runs`. Useful PowerShell:
+
+```powershell
+(Get-ChildItem C:\OutlookExport\markdown\*.md).Count
+Get-ChildItem C:\OutlookExport\markdown\*.md | Select-String '^sender_smtp_source:' | Group-Object Line | Select-Object Count, Name
+Get-Content (Get-ChildItem C:\OutlookExport\markdown\*.md | Select-Object -First 1) -TotalCount 20
+Get-Content C:\OutlookExport\logs\outlook_export.log -Tail 20
+Get-ChildItem C:\OutlookExport\runs | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content
+```
+
+Related open question: Q-07 (how far back the first stateful export should reach).
