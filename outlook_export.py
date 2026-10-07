@@ -340,6 +340,30 @@ def entry_id_suffix(entry_id):
     return hashlib.sha1(entry_id.encode("utf-8", "replace")).hexdigest()[:8]
 
 
+def _attach_local_offset(naive):
+    """Interprets a naive datetime as this machine's local time and attaches its UTC offset
+    (DST-aware for that date). In the one hour a year that occurs twice (clocks going back),
+    the first occurrence is used."""
+    return naive.astimezone()
+
+
+def local_iso(dt, tz=None):
+    """ISO-8601 text for an Outlook date: the local clock value with the correct local UTC
+    offset, e.g. '2026-10-06T19:05:33.386000-04:00'.
+
+    Outlook returns local wall-clock values, and pywin32 attaches a timezone label that does not
+    describe them (observed: London time on an Eastern machine, giving a wrong '+00:00'). The
+    label is dropped and the local offset is attached instead. `tz` overrides the machine's
+    zone (used by tests). If an offset cannot be computed (for example Outlook's placeholder
+    year 4501 on Windows), the clock value is written without an offset rather than failing."""
+    naive = adapter.clock_value(dt)
+    try:
+        aware = naive.replace(tzinfo=tz) if tz is not None else _attach_local_offset(naive)
+    except (OverflowError, OSError, ValueError):
+        return naive.isoformat()
+    return aware.isoformat()
+
+
 def should_keep_raw(result, keep_raw):
     """Whether the pre-cleaning body should be saved next to the cleaned file."""
     if result is None or not result.removals:
@@ -421,7 +445,7 @@ def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_res
     subject = record.subject or "(no subject)"
     date_field = record.received if record.received is not None else datetime.now()
 
-    timestamp_str = date_field.strftime("%Y%m%d_%H%M%S")
+    timestamp_str = adapter.clock_value(date_field).strftime("%Y%m%d_%H%M%S")
     slug = slugify(subject)
     filename = f"{timestamp_str}_{record.folder}_{slug}_{entry_id_suffix(entry_id)}.md"
     filepath = os.path.join(output_dir, filename)
@@ -453,7 +477,7 @@ def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_res
     bcc_names = ", ".join(p.name for p in record.bcc)
 
     frontmatter = f"""---
-date: {yaml_escape(date_field.isoformat())}
+date: {yaml_escape(local_iso(date_field))}
 folder: {yaml_escape(record.folder)}
 {render_sender_lines(record)}
 to: {yaml_escape(to_names)}
@@ -763,7 +787,8 @@ def run_check(folders):
             counts = adapter.preflight(ns, folders)
             report(True, "Outlook connection; " + ", ".join(f"{k}: {v} items" for k, v in counts.items()))
         except Exception as e:
-            report(False, f"Outlook connection or folder read failed: {e!r}")
+            report(False, f"Outlook connection or folder read failed: "
+                          f"{e if isinstance(e, adapter.AdapterUnavailable) else repr(e)}")
 
     try:
         os.makedirs(CONFIG["OUTPUT_DIR"], exist_ok=True)
@@ -942,6 +967,10 @@ def run_export(args, folders):
             exit_code, status = EXIT_OK, "ok"
         finish(exit_code, status)
         return exit_code
+    except adapter.AdapterUnavailable as e:
+        log.error("%s", e)       # an explained setup problem: no traceback needed
+        finish(EXIT_FATAL, "fatal")
+        return EXIT_FATAL
     except Exception:
         log.exception("Run failed with an unexpected error")
         finish(EXIT_FATAL, "fatal")

@@ -134,7 +134,7 @@ File contents:
 
 ```markdown
 ---
-date: "2026-08-15T09:12:00"
+date: "2026-08-15T09:12:00-04:00"
 folder: "inbox"
 sender: "taylor.morgan@example.com"
 sender_name: "Taylor Morgan"
@@ -185,6 +185,7 @@ body_cleaning:
 
 | Field | Meaning |
 |---|---|
+| `date` | When the message was received (Inbox) or sent (Sent Items), as the local clock time with the UTC offset of the machine that ran the export, for example `2026-10-06T19:05:33.386000-04:00`. The offset follows daylight saving for that date. Outlook's own timezone label, which `pywin32` attaches incorrectly, is ignored. If an offset cannot be computed, the clock time is written without one. |
 | `sender` | The sender's SMTP address when one was found, otherwise the display name (same as earlier versions). |
 | `sender_name` | The sender's display name. |
 | `sender_smtp_source` | How the address was found (below). `unresolved` means `sender` holds the display name, not an address. Consumers that need an email address should check this field. |
@@ -320,7 +321,7 @@ The raw copy is `.txt` on purpose: ingestion jobs that read `*.md` will not inde
 5. Arguments: path to `outlook_export.py`. No flags are needed for normal recurring operation; the watermark handles incrementality. Do not add `--start`, `--end`, `--sender` or `--subject` to the scheduled task: those make a run "ad hoc", which does not save state (Section 7).
 6. Start in: the folder containing the scripts.
 7. **Run only when user is logged on**, if Outlook requires an interactive session. Running as a service/background task without an active profile session will fail.
-8. Confirm "Run with highest privileges" is not required unless your environment mandates it, since this is a user-context COM automation task, not a system service.
+8. Leave **"Run with highest privileges" unticked**. Outlook runs as a regular user, and a program running elevated cannot connect to a non-elevated Outlook (the error is "Server execution failed" or "Operation unavailable"). The same applies when testing by hand: use a normal PowerShell window, not "Run as administrator".
 9. On the Settings tab, set "If the task is already running, then the following rule applies" to **Do not start a new instance**. The tool also protects itself with a lock (Section 8.4), so this is a second layer.
 10. Alerting: Task Scheduler records the last run result. Alert on any non-zero result using the exit codes below.
 
@@ -382,6 +383,7 @@ If Outlook is waiting on a dialog (typically the "A program is trying to access 
 |---|---|---|
 | Exit code 3 on every scheduled run | The lock is held. Either a previous run is genuinely still going, or a lock file was left behind and its process ID now belongs to an unrelated program | Check `RUNS_DIR` for the last manifest and `LOCK_FILE` for the process ID and start time. If no export is running, delete the lock file. It is released automatically after `RUN_TIMEOUT_MINUTES` + 15 minutes |
 | Exit code 4, or "Run exceeded RUN_TIMEOUT_MINUTES" in the log | Outlook did not answer, usually because of a security prompt nobody was there to approve | Run `python outlook_export.py --check` interactively as the same user and approve any prompt; confirm programmatic access is allowed by policy (Section 9) |
+| "Could not connect to Outlook" (COM error 'Server execution failed' or 'Operation unavailable') | Classic Outlook is not running or still starting, or this program and Outlook run at different privilege levels (for example an Administrator PowerShell, or a scheduled task with "Run with highest privileges") | Open classic Outlook and wait for the Inbox to load; run from a normal, non-elevated window; untick "Run with highest privileges" on the task. The new Outlook has no COM support |
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
 | `sender` shows a name instead of an email address, or an address filter excludes mail it should match | The sender's SMTP address could not be resolved (`sender_smtp_source: "unresolved"`), typically a deleted Exchange mailbox or a restricted address book | Use `sender_x500` to identify the sender, filter on the display name, or check the warning count `filtered_unresolved_sender` in the run output |

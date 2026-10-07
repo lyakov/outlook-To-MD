@@ -120,13 +120,46 @@ class ReadOptions:
 # CONNECTION AND FOLDER ACCESS
 # ----------------------------------------------------------------------------
 
+# COM error codes seen when Outlook cannot be reached, with a short description
+_CONNECT_ERRORS = {
+    -2147221021: "operation unavailable",      # 0x800401E3: no usable running Outlook to attach to
+    -2146959355: "server execution failed",    # 0x80080005: Outlook could not be started for this program
+    -2147221005: "invalid class string",       # 0x800401F3: Outlook is not installed or registered
+    -2147023174: "RPC server unavailable",     # 0x800706BA: Outlook is closing or crashed
+}
+
+CONNECT_HELP = (
+    "Could not connect to Outlook ({what}). Common causes: "
+    "(1) classic Outlook is not running, is still starting, or is showing a dialog: open it, wait "
+    "until the Inbox has loaded, and retry. "
+    "(2) This program and Outlook run at different privilege levels. Outlook normally runs as a "
+    "regular user, so run this from a normal (non-elevated) window, and do not tick 'Run with "
+    "highest privileges' on a scheduled task. "
+    "(3) The 'new Outlook' has no COM support: use classic Outlook.")
+
+
+def _com_code(error):
+    """The HRESULT of a pywintypes.com_error (its first argument), or None."""
+    args = getattr(error, "args", ())
+    return args[0] if args and isinstance(args[0], int) else None
+
+
 def connect():
-    """Returns the MAPI namespace of the running (or newly started) Outlook."""
+    """Returns the MAPI namespace of the running (or newly started) Outlook. The common
+    'cannot reach Outlook' failures raise AdapterUnavailable with an explanation; anything else
+    is raised unchanged."""
     if not HAVE_WIN32COM:
         raise AdapterUnavailable(
             "pywin32 is required to run this tool. Install with: pip install pywin32 "
             "(Windows only)")
-    return win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
+    try:
+        return win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
+    except Exception as e:
+        code = _com_code(e)
+        if code in _CONNECT_ERRORS:
+            raise AdapterUnavailable(
+                CONNECT_HELP.format(what=_CONNECT_ERRORS[code]) + f" [COM error {code}: {e}]") from e
+        raise
 
 
 class EmptyEnumeration(Exception):

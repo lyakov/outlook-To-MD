@@ -539,3 +539,65 @@ def test_inline_attachments_excluded_end_to_end(cfg):
     export([FakeMailItem("E1", attachments=atts)], strip_signature_images=True)
     meta, _ = frontmatter(cfg)
     assert [a["filename"] for a in meta["attachments"]] == ["report.docx"]
+
+
+# --------------------------------------------------------------------------------------------
+# Connection errors are explained instead of dumped as a traceback
+# --------------------------------------------------------------------------------------------
+
+class FakeComError(Exception):
+    """Stands in for pywintypes.com_error, whose first argument is the HRESULT."""
+
+
+def _dispatch_failing_with(monkeypatch, error):
+    from types import SimpleNamespace
+
+    def dispatch(name):
+        raise error
+
+    monkeypatch.setattr(adapter, "HAVE_WIN32COM", True)
+    monkeypatch.setattr(adapter, "win32com", SimpleNamespace(client=SimpleNamespace(Dispatch=dispatch)))
+
+
+@pytest.mark.parametrize("code,what", [
+    (-2146959355, "server execution failed"),
+    (-2147221021, "operation unavailable"),
+    (-2147221005, "invalid class string"),
+    (-2147023174, "RPC server unavailable"),
+])
+def test_known_outlook_connection_failures_get_an_explanation(monkeypatch, code, what):
+    _dispatch_failing_with(monkeypatch, FakeComError(code, "raw text", None, None))
+    with pytest.raises(adapter.AdapterUnavailable) as exc:
+        adapter.connect()
+    message = str(exc.value)
+    assert what in message and f"COM error {code}" in message
+    assert "privilege" in message and "highest privileges" in message and "classic Outlook" in message
+
+
+def test_unknown_connection_errors_are_not_masked(monkeypatch):
+    _dispatch_failing_with(monkeypatch, FakeComError(-1, "something else", None, None))
+    with pytest.raises(FakeComError):
+        adapter.connect()
+    _dispatch_failing_with(monkeypatch, RuntimeError("no hresult"))
+    with pytest.raises(RuntimeError):
+        adapter.connect()
+
+
+def test_run_reports_a_connection_problem_without_a_traceback(monkeypatch, caplog, capsys):
+    _dispatch_failing_with(monkeypatch, FakeComError(-2146959355, "Server execution failed", None, None))
+    monkeypatch.setattr(sys, "argv", ["outlook_export.py", "--folders", "inbox"])
+    assert oe.main() == 1
+    log_text = open(os.path.join(oe.CONFIG["LOG_DIR"], "outlook_export.log"), encoding="utf-8").read()
+    assert "Could not connect to Outlook" in log_text and "Traceback" not in log_text
+    assert not os.path.exists(oe.CONFIG["LOCK_FILE"])                    # lock released
+    runs = os.listdir(oe.CONFIG["RUNS_DIR"])
+    assert len(runs) == 1 and '"status": "fatal"' in open(os.path.join(oe.CONFIG["RUNS_DIR"], runs[0])).read()
+
+
+def test_check_reports_the_connection_problem_once_with_the_explanation(monkeypatch, capsys):
+    _dispatch_failing_with(monkeypatch, FakeComError(-2146959355, "Server execution failed", None, None))
+    monkeypatch.setattr(sys, "argv", ["outlook_export.py", "--check"])
+    assert oe.main() == 1
+    out = capsys.readouterr().out
+    assert out.count("[FAIL] Outlook connection or folder read failed") == 1
+    assert "privilege" in out and "AdapterUnavailable" not in out
