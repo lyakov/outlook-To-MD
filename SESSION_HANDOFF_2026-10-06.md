@@ -444,8 +444,8 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 **Description:** in the user's Windows output (section 25) each `[OK]` line appears once plain and once with a timestamp and `INFO`.
 **Observed symptoms:** duplicate console lines; the log file only has the timestamped copy.
 **Likely cause (code reading, not yet fixed):** `run_check` in `outlook_export.py` prints each line and also logs it, and the console log handler writes the log line to stderr as well.
-**Current status:** cosmetic, unfixed. The user was offered a small separate fix and has not yet asked for it.
-**Recommended next diagnostic step:** none needed; either log only, or print only and send the log copy to the file handler only. Update the `capsys`-based tests in `tests/test_operations.py` accordingly.
+**Current status:** fixed in commit `3012a24` on the working branch `claude/vigilant-mccarthy-rxubsu` (not merged to `master`, no pull request yet). `ops.setup_logging` gained a `console` parameter; `--check` passes `console=False`, so the console shows one `[OK]`/`[FAIL]` line per item and the log file keeps the timestamped copy. If the log file cannot be opened the console handler is added anyway. Five regression tests were added (214 tests total).
+**Recommended next step:** merge the fix only if the user asks. The fix commit is separate from the two handoff-record commits on the same branch, so it can be cherry-picked onto a fresh branch off `master` if a pull request without the handoff file is wanted (that needs a second branch name, which needs the user's permission).
 
 ---
 
@@ -540,7 +540,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ### Tests already performed
 
-- **Local:** 209 tests pass with `html2text` installed; 208 pass and 1 is skipped without it (the skipped test requires the package).
+- **Local:** 209 tests passed on `master` with `html2text` installed; 208 passed and 1 was skipped without it (the skipped test requires the package). After the `--check` output fix (commit `3012a24`, working branch only) the suite has 214 tests and all passed with `html2text` installed; the without-`html2text` run was not repeated for that commit.
 - **Windows with real Outlook (user-reported, 2026-10-06 23:35 local time):** `--check` passed. Details in section 25.
 - **CI:** all jobs passed on pull requests #1, #2 and #3, including Windows with real `pywin32` and the without-`html2text` jobs.
 - **Mutation checks:** for each improvement, the code was deliberately broken in several ways and the tests confirmed to fail (for example: dropping the unresolved-filter counter, disabling the recipient cache, treating a dead PID as alive, removing the token check on lock release, returning exit 0 on failures, letting `--check` quarantine a corrupt state file, making ad hoc runs take the lock). One mutation (removing a guard already covered by a surrounding `try/except`) survived because it was behaviorally equivalent.
