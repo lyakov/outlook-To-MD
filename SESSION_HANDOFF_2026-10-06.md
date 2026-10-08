@@ -889,3 +889,24 @@ The user answered Q-07 with "go with 7 days". Plan recorded in D-25 and section 
 ### 25.7 Date offset verified on Windows (user-reported, 2026-10-07)
 
 The user unzipped commit `de071b1` (which contains `f89ad57`) into a new folder, reran `python outlook_export.py --start 2026-10-05 --end 2026-10-06 --folders inbox` from a regular shell, and ran `Get-ChildItem C:\OutlookExport\markdown\*.md | Select-String '^date:' | Select-Object -First 3`. The three values were `2026-10-05T06:20:25.315000-04:00`, `2026-10-05T08:25:41.115000-04:00` and `2026-10-05T08:45:06.880000-04:00`: the same clock times as before, now with the correct Eastern daylight offset instead of `+00:00`. The rerun overwrote the same files (filenames include the message ID hash). Filenames in the paste contained real email subject slugs and are intentionally not reproduced here. Files and paths remained under `C:\OutlookExport\markdown`. The 7-day dry run (D-25 step 1) had not been reported when this record was updated.
+
+### 25.8 Seven-day dry run on Windows (user-reported, 2026-10-08 about 18:48 local)
+
+The user ran `python outlook_export.py --start 2026-10-01` (the 7-day start for 2026-10-08) from a regular shell. Results:
+
+| Folder | scanned | written | non_mail_skipped | failed | Outlook count |
+|---|---|---|---|---|---|
+| inbox | 111 | 102 | 8 | 0 | 110 |
+| sent | 28 | 17 | 10 | 0 | 27 |
+
+written + non_mail_skipped equals the Outlook count in both folders; `scanned` is one higher because the first item older than the start date is counted before the scan stops. The Sent Items folder was exercised on the real mailbox for the first time. The user confirmed the 10 skipped sent items are meeting invitations; they stay excluded (a separate scope decision if agendas are wanted later).
+
+Correction recorded: an ad hoc run does not save `state.json`, but it does write the Markdown files. The assistant had called the dry run "saves nothing"; the 119 files it wrote are overwritten identically by the stateful run (filenames are deterministic), which only changes their modified times.
+
+BCC capture was verified on a real message: the user sent a test message with one BCC recipient and the file contained `bcc:` with that recipient's display name. (Names and addresses are not reproduced here.)
+
+### 25.9 Change: recipient names joined with `; ` (version 0.5.1, working branch only)
+
+Finding F-15: `to`, `cc` and `bcc` were written as display names joined with `, `. Exchange display names are commonly "Last, First", so a message with several recipients could not be split reliably. Decision D-26 (user approved): join with `; `, as Outlook does. Files already written keep the old format until re-exported; the frontmatter format of those three fields therefore differs across the first 0.5.1 run if the same files are not regenerated. A new test uses "Last, First" names for all three roles and fails if the separator is reverted (mutation-checked). The admin manual (version 1.6) documents the change. 236 tests pass. Not yet confirmed on Windows.
+
+The stateful run steps (D-25 steps b and c) had not been reported when this section was written.

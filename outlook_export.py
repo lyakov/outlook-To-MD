@@ -93,7 +93,7 @@ from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import t
     strip_tracking_pixels_html,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 log = logging.getLogger("outlook_export")
 
@@ -472,9 +472,10 @@ def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_res
     if cleaning_result is not None and cleaning_result.rules_enabled:
         body_cleaning_block = "\n" + render_body_cleaning(cleaning_result, raw_filename if keep_raw_file else None)
 
-    to_names = ", ".join(p.name for p in record.to)
-    cc_names = ", ".join(p.name for p in record.cc)
-    bcc_names = ", ".join(p.name for p in record.bcc)
+    # "; " as Outlook does: display names are often "Last, First", so a comma cannot separate them.
+    to_names = "; ".join(p.name for p in record.to)
+    cc_names = "; ".join(p.name for p in record.cc)
+    bcc_names = "; ".join(p.name for p in record.bcc)
 
     frontmatter = f"""---
 date: {yaml_escape(local_iso(date_field))}

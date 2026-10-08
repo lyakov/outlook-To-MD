@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.5 (tool version 0.5.0)
+**Version:** 1.6 (tool version 0.5.1)
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -190,7 +190,7 @@ body_cleaning:
 | `sender_name` | The sender's display name. |
 | `sender_smtp_source` | How the address was found (below). `unresolved` means `sender` holds the display name, not an address. Consumers that need an email address should check this field. |
 | `sender_x500` | Only present when the address could not be resolved: the raw Exchange legacy address (`/O=...`), so the sender can still be identified or looked up later. |
-| `to`, `cc`, `bcc` | Display names, comma separated. `bcc` is only populated on mail sent from the mailbox. |
+| `to`, `cc`, `bcc` | Display names separated by `; ` (as Outlook shows them), because names are often written "Last, First" and a comma cannot separate them. Earlier versions (before 0.5.1) used `, `; files written then keep that format until re-exported. `bcc` is only populated on mail sent from the mailbox. |
 | `recipients` | Only with `--resolve-recipients` / `RESOLVE_RECIPIENTS`: a list of `role` (`to`/`cc`/`bcc`), `name`, `smtp` (`null` when not resolved). |
 
 `sender_smtp_source` values, in the order they are tried (the first that yields a valid address wins):
