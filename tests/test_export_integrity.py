@@ -220,13 +220,13 @@ def test_exported_date_has_an_offset_and_the_filename_keeps_the_clock_time(cfg):
 def test_multiple_recipients_use_semicolon_so_last_first_names_stay_whole(cfg):
     item = FakeMailItem(
         "ENTRY-1",
-        recipients=[("Kelleher, John (Parks)", adapter.OL_TO), ("Rivera, Alex", adapter.OL_TO),
+        recipients=[("Doe, Jane (Finance)", adapter.OL_TO), ("Rivera, Alex", adapter.OL_TO),
                     ("Cc, One", adapter.OL_CC), ("Cc, Two", adapter.OL_CC),
                     ("Hidden, A", adapter.OL_BCC), ("Hidden, B", adapter.OL_BCC)],
     )
     run_inbox([item])
     meta, _ = read_frontmatter(cfg / md_files(cfg)[0])
-    assert meta["to"] == "Kelleher, John (Parks); Rivera, Alex"
+    assert meta["to"] == "Doe, Jane (Finance); Rivera, Alex"
     assert meta["cc"] == "Cc, One; Cc, Two"
     assert meta["bcc"] == "Hidden, A; Hidden, B"
-    assert [n.strip() for n in meta["to"].split(";")] == ["Kelleher, John (Parks)", "Rivera, Alex"]
+    assert [n.strip() for n in meta["to"].split(";")] == ["Doe, Jane (Finance)", "Rivera, Alex"]
