@@ -168,3 +168,65 @@ def test_item_without_entry_id_is_counted_as_failure(cfg):
     from fakes import RaisingItem
     counts, _ = run_inbox([RaisingItem()])
     assert counts["failed"] == 1 and counts["written"] == 0
+
+
+# --------------------------------------------------------------------------------------------
+# Frontmatter `date`: local clock time with the correct UTC offset (pywin32's label is wrong)
+# --------------------------------------------------------------------------------------------
+
+from datetime import timezone  # noqa: E402
+
+EDT = timezone(timedelta(hours=-4))
+
+
+def test_local_iso_attaches_the_given_offset_to_the_clock_value():
+    value = datetime(2026, 10, 6, 19, 5, 33, 386000)
+    assert oe.local_iso(value, tz=EDT) == "2026-10-06T19:05:33.386000-04:00"
+
+
+def test_local_iso_ignores_a_wrong_timezone_label():
+    labelled_as_london = datetime(2026, 10, 6, 19, 5, 33, 386000, tzinfo=timezone(timedelta(hours=1)))
+    assert oe.local_iso(labelled_as_london, tz=EDT) == "2026-10-06T19:05:33.386000-04:00"
+
+
+def test_local_iso_uses_the_machines_own_offset_by_default():
+    value = datetime(2026, 10, 6, 19, 5, 33, 386000)
+    parsed = datetime.fromisoformat(oe.local_iso(value))
+    assert parsed.replace(tzinfo=None) == value                 # the clock value is untouched
+    assert parsed.utcoffset() == value.astimezone().utcoffset()   # and the machine's offset is used
+
+
+def test_local_iso_falls_back_to_the_bare_clock_value_when_no_offset_can_be_computed(monkeypatch):
+    def refuse(naive):
+        raise OSError("timestamp out of range")
+
+    monkeypatch.setattr(oe, "_attach_local_offset", refuse)
+    assert oe.local_iso(datetime(4501, 1, 1)) == "4501-01-01T00:00:00"
+
+
+def test_exported_date_has_an_offset_and_the_filename_keeps_the_clock_time(cfg):
+    wrong_label = timezone(timedelta(hours=5, minutes=45))      # no real machine here: cannot match by luck
+    received = datetime(2026, 10, 6, 19, 5, 33, 386000, tzinfo=wrong_label)
+    run_inbox([FakeMailItem("E1", received=received)])
+    name = md_files(cfg)[0]
+    assert name.startswith("20261006_190533_inbox_")
+    meta, _ = read_frontmatter(cfg / name)
+    parsed = datetime.fromisoformat(meta["date"])
+    assert parsed.utcoffset() is not None
+    assert parsed.replace(tzinfo=None) == datetime(2026, 10, 6, 19, 5, 33, 386000)
+    assert parsed.utcoffset() == datetime(2026, 10, 6, 19, 5, 33).astimezone().utcoffset()
+
+
+def test_multiple_recipients_use_semicolon_so_last_first_names_stay_whole(cfg):
+    item = FakeMailItem(
+        "ENTRY-1",
+        recipients=[("Doe, Jane (Finance)", adapter.OL_TO), ("Rivera, Alex", adapter.OL_TO),
+                    ("Cc, One", adapter.OL_CC), ("Cc, Two", adapter.OL_CC),
+                    ("Hidden, A", adapter.OL_BCC), ("Hidden, B", adapter.OL_BCC)],
+    )
+    run_inbox([item])
+    meta, _ = read_frontmatter(cfg / md_files(cfg)[0])
+    assert meta["to"] == "Doe, Jane (Finance); Rivera, Alex"
+    assert meta["cc"] == "Cc, One; Cc, Two"
+    assert meta["bcc"] == "Hidden, A; Hidden, B"
+    assert [n.strip() for n in meta["to"].split(";")] == ["Doe, Jane (Finance)", "Rivera, Alex"]
