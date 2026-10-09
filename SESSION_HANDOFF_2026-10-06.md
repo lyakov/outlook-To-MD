@@ -518,7 +518,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 
 ## 14. Open Questions
 
-- **Q-01:** Does an employer or other party own this code or need to approve the MIT license?
+- **Q-01:** Does an employer or other party own this code or need to approve the MIT license? **CLOSED 2026-10-09: the user reported the employer approved.** (User statement; no document seen.)
   - Why it matters: copyright ownership determines who may license it.
   - Who may know: the user.
   - Current assumption: none; the user named themselves as holder.
@@ -560,7 +560,7 @@ From the user's standing configuration: Senior IT Project Manager; wants structu
 | R-05 | Outlook security prompt blocks the scheduled task | Medium (lower after the interactive `--check` showed no prompt) | High | The user's `--check` passed in an interactive session with no prompt; the Task Scheduler context has not been tested. Test the actual scheduled task; watchdog stops hung runs (exit 4) |
 | R-06 | Watchdog or lock behaves differently on real Windows (process check via ctypes) | Low | Medium | Test overlapping runs and a killed run on Windows |
 | R-07 | Old real names remain reachable on GitHub via pull request refs | High | Medium (depends on audience) | Decision on Q-02 |
-| R-08 | Ownership or policy blocks the MIT license | Unknown | High | Resolve Q-01 before any public release |
+| R-08 | Ownership or policy blocks the MIT license | Low (Q-01 closed 2026-10-09: employer approved, per the user) | High | Keep the approval on file |
 | R-09 | Existing clones of the old history diverge after the force-push | Medium | Low | Re-clone any other copy |
 | R-10 | `html2text` GPL question if the project is redistributed with it | Low | Medium | It is opt-in and unbundled; keep it that way |
 | R-11 | Only Inbox and Sent Items are supported; custom folders, shared mailboxes and archives are out of scope | Certain | Medium | State clearly to users; extend the adapter if needed |
@@ -962,3 +962,11 @@ Pull request: the code and docs (without this file) were opened as PR 4 from `cl
 ### 25.14 PR 4 merged (2026-10-09)
 
 PR 4 (code and docs for 0.5.1, without this file) passed all 12 CI jobs (Windows and Ubuntu, Python 3.9 and 3.12, with and without html2text) and was merged into `master` with a merge commit, `29bf2c9`. `master` now matches the code running on the user's machine. The working branch `claude/vigilant-mccarthy-rxubsu` still holds this handoff file (not on `master`), and the branch `claude/vigilant-mccarthy-rxubsu-code` is now merged and can be deleted from GitHub's branch list by the user (deleting remote branches from this session has returned HTTP 403). Open items are unchanged: Q-01 (employer approval of the MIT license), Q-02 (old real names still reachable through pull-request refs 1 and 2, plus one test name in commit `a42dcca` on the working branch), the failure test with Outlook closed, and cleaning/attachment checks on real mail.
+
+### 25.15 Q-01 closed; code branch deleted; failure-test plan (2026-10-09)
+
+The user reported that Q-01 is closed (employer approved the MIT license) and that the merged branch `claude/vigilant-mccarthy-rxubsu-code` is deleted. The stale branch from the earlier PR was not mentioned. Q-02 stays open.
+
+Finding F-16 (from code review while planning the "Outlook closed" test): `outlook_adapter.connect()` uses `win32com.client.Dispatch("Outlook.Application")`, which starts Outlook if it is not running instead of failing. So closing Outlook may not produce an error at all: Outlook may start hidden and the run succeed, may stop on a profile dialog, or may hang. The connection-error text (CONNECT_HELP) says "classic Outlook is not running", which may then be wrong. Outcome to be reported by the user; adjust the text and docs only after seeing the real behavior.
+
+Failure-test plan given to the user: (A) tick "Run with highest privileges" on the task, run it once. Expected: the elevated task cannot reach the normal Outlook, so the log shows the explained connection error, `LastTaskResult` 1, `state.json` watermarks unchanged. Then untick, send a test message while the task was failing, run again: expected exit 0 and the message written once (recovery). (B) With Outlook closed, run the task once and report what happens (result code, log, whether an OUTLOOK process was started). End the task if it runs more than a few minutes; the tool's own watchdog (RUN_TIMEOUT_MINUTES, 60) would otherwise block hourly runs for up to an hour.
