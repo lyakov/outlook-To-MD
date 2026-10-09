@@ -929,3 +929,9 @@ Findings:
 - Step 5 returned 80: 80 exported files have a `to:` line with `; `, so multi-recipient messages use the new separator (D-26). The count does not show how many multi-recipient messages exist in total.
 - Not yet verified: Task Scheduler running the tool unattended, a failure case against real Outlook, the watchdog against a real security prompt, cleaning on real mail, attachments.
 - Files from before 2026-10-01 (for example from the 2026-09-30 test run) were outside this window and keep the old comma-joined format.
+
+### 25.11 First run through Task Scheduler (user-reported, 2026-10-08 21:04 local)
+
+The user created the task per the admin manual section 8.1 (same user, "Run only when user is logged on", highest privileges unticked, no arguments beyond the script path, hourly trigger, do not start a new instance) and started it once manually with "Run". `Get-ScheduledTaskInfo` reported `LastTaskResult` 0. The log showed a clean run of tool 0.5.1: inbox and sent each `written=0`, `dupes_skipped` 3 and 1, `failed=0`, state saved. Each window started 180 minutes before the previous run's watermark (17:46), as designed.
+
+This confirms the tool runs under Task Scheduler's non-elevated user session against the real Outlook. Not yet verified: runs started by the trigger itself (not the manual Run), behavior with Outlook closed, a locked screen or a sleeping machine, and a failure case (exit code 1 or 2) as Task Scheduler reports it. The user was asked to wait for at least two trigger-started hourly runs and then report `LastRunTime`, `LastTaskResult` and the log's start/finish/warning lines.
