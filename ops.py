@@ -70,11 +70,13 @@ def atomic_write_text(path, text):
 # LOGGING
 # ----------------------------------------------------------------------------
 
-def setup_logging(log_dir, level="INFO"):
-    """Logs to <log_dir>/outlook_export.log (rotating, 5 x 5 MB) and to stderr. If the log
-    directory cannot be created, logging continues on the console only and says so.
-    Log lines carry EntryIDs, property names and error text, never message content.
-    Returns the log file path, or None."""
+def setup_logging(log_dir, level="INFO", console=True):
+    """Logs to <log_dir>/outlook_export.log (rotating, 5 x 5 MB) and, unless `console` is False,
+    to stderr. With console=False (used by --check, which prints its own readable report) the
+    log file still gets every line, but nothing is echoed to the screen. If the log directory
+    cannot be used, the console handler is added regardless and the problem is reported, so a
+    log failure is never silent. Log lines carry EntryIDs, property names and error text, never
+    message content. Returns the log file path, or None."""
     teardown_logging()
     numeric = getattr(logging, str(level).upper(), None)
     if not isinstance(numeric, int):
@@ -82,10 +84,14 @@ def setup_logging(log_dir, level="INFO"):
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
     log.setLevel(numeric)
 
-    console = logging.StreamHandler(sys.stderr)
-    console.setFormatter(formatter)
-    setattr(console, _HANDLER_TAG, True)
-    log.addHandler(console)
+    def add_console():
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(formatter)
+        setattr(handler, _HANDLER_TAG, True)
+        log.addHandler(handler)
+
+    if console:
+        add_console()
 
     log_path = None
     try:
@@ -98,6 +104,8 @@ def setup_logging(log_dir, level="INFO"):
         log.addHandler(file_handler)
     except OSError as e:
         log_path = None
+        if not console:
+            add_console()
         log.warning("Could not open a log file in %s (%s); logging to the console only.", log_dir, e)
     return log_path
 

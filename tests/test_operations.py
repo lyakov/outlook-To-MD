@@ -530,3 +530,111 @@ def test_license_is_mit_and_declared_consistently():
     assert re.search(r"^Copyright \(c\) \d{4} \S.+$", text, re.M)
     assert 'license = "MIT"' in _read("pyproject.toml")
     assert "LICENSE" in _read("README.md") and "unlicensed" not in _read("README.md").lower()
+
+
+# --------------------------------------------------------------------------------------------
+# --check output appears once (regression: each line used to appear twice on the console)
+# --------------------------------------------------------------------------------------------
+
+def _check_namespace(inbox=2, sent=0):
+    ns = FakeNamespace()
+    ns.folders[6].Items.Count = inbox
+    ns.folders[5].Items.Count = sent
+    return ns
+
+
+def _log_text():
+    return open(os.path.join(cfg_path("LOG_DIR"), ops.LOG_FILE_NAME), encoding="utf-8").read()
+
+
+def test_check_prints_each_line_once_and_logs_it_once(monkeypatch, capsys):
+    assert run_main(monkeypatch, _check_namespace(), ["--check"]) == 0
+    captured = capsys.readouterr()
+    screen = captured.out + captured.err
+    for fragment in ("outlook_export " + oe.__version__, "Outlook connection", "output folder writable",
+                     "state file readable", "run manifests folder usable", "lock file folder usable"):
+        assert screen.count(fragment) == 1, f"{fragment!r} shown {screen.count(fragment)} times"
+    assert screen.count("Check passed.") == 1
+    assert " INFO " not in screen                       # no timestamped log echo on the screen
+    log = _log_text()
+    assert log.count("[OK] Outlook connection") == 1 and " INFO [OK]" in log   # the file keeps its copy
+
+
+def test_check_failure_line_is_shown_once_and_logged_once(monkeypatch, capsys):
+    class Broken(FakeNamespace):
+        def GetDefaultFolder(self, folder_id):
+            raise RuntimeError("Outlook not reachable")
+
+    assert run_main(monkeypatch, Broken(), ["--check"]) == 1
+    captured = capsys.readouterr()
+    screen = captured.out + captured.err
+    assert screen.count("[FAIL] Outlook connection") == 1
+    assert " ERROR " not in screen
+    assert _log_text().count("[FAIL] Outlook connection") == 1
+
+
+def test_normal_run_still_logs_to_the_console(monkeypatch, capsys):
+    assert run_main(monkeypatch, FakeNamespace(inbox=[fresh_item()]), ["--folders", "inbox"]) == 0
+    err = capsys.readouterr().err
+    assert err.count("Starting outlook_export") == 1 and err.count("Run finished cleanly") == 1
+    assert " INFO " in err
+
+
+def test_setup_logging_without_console_writes_only_the_file(tmp_path, capsys):
+    log_dir = str(tmp_path / "logs")
+    assert ops.setup_logging(log_dir, console=False) is not None
+    kinds = sorted(type(h).__name__ for h in ops.log.handlers if getattr(h, ops._HANDLER_TAG, False))
+    assert kinds == ["RotatingFileHandler"]
+    ops.log.info("file only")
+    ops.flush_logging()
+    assert "file only" not in capsys.readouterr().err
+    assert "file only" in open(os.path.join(log_dir, ops.LOG_FILE_NAME), encoding="utf-8").read()
+
+
+def test_console_comes_back_when_the_log_file_is_unusable_even_without_console(tmp_path, capsys):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    assert ops.setup_logging(str(blocker / "logs"), console=False) is None
+    assert "console only" in capsys.readouterr().err        # the problem is never silent
+    kinds = [type(h).__name__ for h in ops.log.handlers if getattr(h, ops._HANDLER_TAG, False)]
+    assert kinds == ["StreamHandler"]
+
+
+# --------------------------------------------------------------------------------------------
+# Regression: a run that found nothing used to report "finished cleanly" on a real mailbox
+# --------------------------------------------------------------------------------------------
+
+def test_mail_in_the_window_is_exported_even_though_outlooks_date_filter_returns_nothing(monkeypatch):
+    now = datetime.now()
+    items = [FakeMailItem(f"M{i}", received=now - timedelta(hours=i + 1)) for i in range(22)]
+    ns = FakeNamespace(inbox=items)
+    code = run_main(monkeypatch, ns, ["--folders", "inbox", "--start", (now - timedelta(days=2)).strftime("%Y-%m-%d"),
+                                      "--end", now.strftime("%Y-%m-%d")])
+    assert code == 0
+    assert len(os.listdir(cfg_path("OUTPUT_DIR"))) == 22
+    assert ns.folders[6].Items.restrict_calls == []
+    (m,) = manifests()
+    inbox = m["folders"]["inbox"]
+    assert inbox["written"] == 22 and inbox["scanned"] >= 22 and inbox["newest_seen"]
+
+
+def test_folder_that_enumerates_nothing_is_a_failed_run_not_a_clean_one(monkeypatch, caplog):
+    caplog.set_level(logging.ERROR)
+    ns = FakeNamespace(inbox=[fresh_item("E1"), fresh_item("E2")], inbox_enumerates=False)
+    code = run_main(monkeypatch, ns, ["--folders", "inbox"])
+    assert code == ops.EXIT_FAILURES
+    assert any("enumerating it returned none" in r.getMessage() for r in caplog.records)
+    (m,) = manifests()
+    assert m["status"] == "completed_with_failures"
+    assert m["folders"]["inbox"]["watermark_advanced"] is False
+    state = oe.load_state(cfg_path("STATE_FILE"))
+    assert "inbox" not in state["watermarks"]          # the sync baseline did not move
+
+
+def test_summary_line_shows_what_was_scanned(monkeypatch):
+    now = datetime.now()
+    ns = FakeNamespace(inbox=[FakeMailItem("A", received=now - timedelta(minutes=5)),
+                              FakeMailItem("B", received=now - timedelta(days=90))])
+    assert run_main(monkeypatch, ns, ["--folders", "inbox"]) == 0
+    log = _log_text()
+    assert "scanned=2" in log and "newest_seen=" in log and "written=1" in log

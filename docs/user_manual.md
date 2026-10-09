@@ -137,7 +137,7 @@ Opening one of these files, you'll see something like this at the top:
 
 ```yaml
 ---
-date: "2026-08-15T09:12:00"
+date: "2026-08-15T09:12:00-04:00"
 folder: "inbox"
 sender: "taylor.morgan@example.com"
 sender_name: "Taylor Morgan"
@@ -159,6 +159,7 @@ cleaning_applied:
 
 followed by the full message text below the line.
 
+- **`date`** is the local time the message was received (Inbox) or sent (Sent Items), followed by your computer's offset from UTC, for example `-04:00` in New York during summer time.
 - **`sender`** is the sender's email address when Outlook could provide one, otherwise their name. `sender_smtp_source` says which: if it shows `unresolved`, `sender` is a name, and a `sender_x500` line holds the internal Exchange address. Add `--resolve-recipients` to also get the recipients' email addresses in a `recipients` list.
 - **`conversation_id`** lets you (or a tool) group all messages in the same email thread together, even if the subject line changed slightly over time.
 - **`attachments`** lists what was attached, by name and size. The attachment files themselves are not exported, just this list.

@@ -93,7 +93,7 @@ from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import t
     strip_tracking_pixels_html,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 log = logging.getLogger("outlook_export")
 
@@ -340,6 +340,30 @@ def entry_id_suffix(entry_id):
     return hashlib.sha1(entry_id.encode("utf-8", "replace")).hexdigest()[:8]
 
 
+def _attach_local_offset(naive):
+    """Interprets a naive datetime as this machine's local time and attaches its UTC offset
+    (DST-aware for that date). In the one hour a year that occurs twice (clocks going back),
+    the first occurrence is used."""
+    return naive.astimezone()
+
+
+def local_iso(dt, tz=None):
+    """ISO-8601 text for an Outlook date: the local clock value with the correct local UTC
+    offset, e.g. '2026-10-06T19:05:33.386000-04:00'.
+
+    Outlook returns local wall-clock values, and pywin32 attaches a timezone label that does not
+    describe them (observed: London time on an Eastern machine, giving a wrong '+00:00'). The
+    label is dropped and the local offset is attached instead. `tz` overrides the machine's
+    zone (used by tests). If an offset cannot be computed (for example Outlook's placeholder
+    year 4501 on Windows), the clock value is written without an offset rather than failing."""
+    naive = adapter.clock_value(dt)
+    try:
+        aware = naive.replace(tzinfo=tz) if tz is not None else _attach_local_offset(naive)
+    except (OverflowError, OSError, ValueError):
+        return naive.isoformat()
+    return aware.isoformat()
+
+
 def should_keep_raw(result, keep_raw):
     """Whether the pre-cleaning body should be saved next to the cleaned file."""
     if result is None or not result.removals:
@@ -421,7 +445,7 @@ def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_res
     subject = record.subject or "(no subject)"
     date_field = record.received if record.received is not None else datetime.now()
 
-    timestamp_str = date_field.strftime("%Y%m%d_%H%M%S")
+    timestamp_str = adapter.clock_value(date_field).strftime("%Y%m%d_%H%M%S")
     slug = slugify(subject)
     filename = f"{timestamp_str}_{record.folder}_{slug}_{entry_id_suffix(entry_id)}.md"
     filepath = os.path.join(output_dir, filename)
@@ -448,12 +472,13 @@ def write_markdown(output_dir, record, body, cleaning_applied=None, cleaning_res
     if cleaning_result is not None and cleaning_result.rules_enabled:
         body_cleaning_block = "\n" + render_body_cleaning(cleaning_result, raw_filename if keep_raw_file else None)
 
-    to_names = ", ".join(p.name for p in record.to)
-    cc_names = ", ".join(p.name for p in record.cc)
-    bcc_names = ", ".join(p.name for p in record.bcc)
+    # "; " as Outlook does: display names are often "Last, First", so a comma cannot separate them.
+    to_names = "; ".join(p.name for p in record.to)
+    cc_names = "; ".join(p.name for p in record.cc)
+    bcc_names = "; ".join(p.name for p in record.bcc)
 
     frontmatter = f"""---
-date: {yaml_escape(date_field.isoformat())}
+date: {yaml_escape(local_iso(date_field))}
 folder: {yaml_escape(record.folder)}
 {render_sender_lines(record)}
 to: {yaml_escape(to_names)}
@@ -560,7 +585,8 @@ def process_folder(outlook_ns, folder_label, args, state):
     with zero failures."""
     now = datetime.now()
     start_dt, end_dt = resolve_date_bounds(folder_label, args, state, now)
-    restricted = adapter.query_folder(outlook_ns, folder_label, start_dt, end_dt)
+    scan_stats = {}
+    restricted = adapter.query_folder(outlook_ns, folder_label, start_dt, end_dt, scan_stats)
 
     sender_filters = args.sender_filters if args.sender_filters else CONFIG["SENDER_FILTERS"]
     subject_filter = args.subject if args.subject is not None else CONFIG["SUBJECT_FILTER"]
@@ -650,8 +676,12 @@ def process_folder(outlook_ns, folder_label, args, state):
         processed_ids = prune_processed_ids(processed_ids, new_watermark)
     state.setdefault("processed_ids", {})[folder_label] = processed_ids
 
-    log.info("[%s] window %s -> %s | written=%d dupes_skipped=%d filtered_out=%d "
-             "non_mail_skipped=%d failed=%d", folder_label, start_dt, end_dt, counts["written"],
+    counts["scanned"] = scan_stats.get("scanned", 0)
+    newest = scan_stats.get("newest")
+    counts["newest_seen"] = newest.isoformat() if newest else None
+    log.info("[%s] window %s -> %s | scanned=%d newest_seen=%s | written=%d dupes_skipped=%d "
+             "filtered_out=%d non_mail_skipped=%d failed=%d", folder_label, start_dt, end_dt,
+             counts["scanned"], counts["newest_seen"], counts["written"],
              counts["dupes_skipped"], counts["filtered_out"], counts["non_mail_skipped"],
              counts["failed"])
     if counts["filtered_unresolved_sender"]:
@@ -758,7 +788,8 @@ def run_check(folders):
             counts = adapter.preflight(ns, folders)
             report(True, "Outlook connection; " + ", ".join(f"{k}: {v} items" for k, v in counts.items()))
         except Exception as e:
-            report(False, f"Outlook connection or folder read failed: {e!r}")
+            report(False, f"Outlook connection or folder read failed: "
+                          f"{e if isinstance(e, adapter.AdapterUnavailable) else repr(e)}")
 
     try:
         os.makedirs(CONFIG["OUTPUT_DIR"], exist_ok=True)
@@ -816,7 +847,9 @@ def main(argv=None):
               file=sys.stderr)
         return EXIT_FATAL
 
-    ops.setup_logging(CONFIG["LOG_DIR"], CONFIG["LOG_LEVEL"])
+    # --check prints its own readable report, so the log file gets the lines but the console
+    # does not repeat them.
+    ops.setup_logging(CONFIG["LOG_DIR"], CONFIG["LOG_LEVEL"], console=not args.check)
     try:
         if not adapter.HAVE_WIN32COM:
             log.error("pywin32 is required to run this tool. Install with: pip install pywin32 "
@@ -935,6 +968,10 @@ def run_export(args, folders):
             exit_code, status = EXIT_OK, "ok"
         finish(exit_code, status)
         return exit_code
+    except adapter.AdapterUnavailable as e:
+        log.error("%s", e)       # an explained setup problem: no traceback needed
+        finish(EXIT_FATAL, "fatal")
+        return EXIT_FATAL
     except Exception:
         log.exception("Run failed with an unexpected error")
         finish(EXIT_FATAL, "fatal")

@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.5 (tool version 0.5.0)
+**Version:** 1.6 (tool version 0.5.1)
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -92,7 +92,7 @@ All defaults live in the `CONFIG` dictionary at the top of the script. CLI argum
 | `--subject TEXT` | Sets the subject substring filter for that run. |
 | `--folders inbox,sent` | Restricts which folders are scanned for that run. |
 | `--reset-state` | Ignores the existing state file and starts from an empty one, forcing a full reprocess under the effective date bounds. The new state is saved only on runs that update state (not on ad hoc runs without `--update-state`). |
-| `--check` | Pre-flight check (Section 2). Exports nothing, changes nothing, takes no lock. Gives up after 120 seconds if Outlook does not answer. Exit code 0 if everything passed, 1 otherwise. |
+| `--check` | Pre-flight check (Section 2). Prints one `[OK]` or `[FAIL]` line per item to the console and records the same lines in the log file. Exports nothing, changes nothing, takes no lock. Gives up after 120 seconds if Outlook does not answer. Exit code 0 if everything passed, 1 otherwise. |
 | `--version` | Prints the tool version. |
 | `--update-state` | Lets an ad hoc run (`--start`, `--end`, `--sender`, `--subject`) save `state.json`. Without it, ad hoc runs leave state untouched. Use only when the run's scope covers everything the recurring job should have seen. |
 | `--strip-signature` | Removes a signature block at the end of the message (see Section 6). |
@@ -134,7 +134,7 @@ File contents:
 
 ```markdown
 ---
-date: "2026-08-15T09:12:00"
+date: "2026-08-15T09:12:00-04:00"
 folder: "inbox"
 sender: "taylor.morgan@example.com"
 sender_name: "Taylor Morgan"
@@ -185,11 +185,12 @@ body_cleaning:
 
 | Field | Meaning |
 |---|---|
+| `date` | When the message was received (Inbox) or sent (Sent Items), as the local clock time with the UTC offset of the machine that ran the export, for example `2026-10-06T19:05:33.386000-04:00`. The offset follows daylight saving for that date. Outlook's own timezone label, which `pywin32` attaches incorrectly, is ignored. If an offset cannot be computed, the clock time is written without one. |
 | `sender` | The sender's SMTP address when one was found, otherwise the display name (same as earlier versions). |
 | `sender_name` | The sender's display name. |
 | `sender_smtp_source` | How the address was found (below). `unresolved` means `sender` holds the display name, not an address. Consumers that need an email address should check this field. |
 | `sender_x500` | Only present when the address could not be resolved: the raw Exchange legacy address (`/O=...`), so the sender can still be identified or looked up later. |
-| `to`, `cc`, `bcc` | Display names, comma separated. `bcc` is only populated on mail sent from the mailbox. |
+| `to`, `cc`, `bcc` | Display names separated by `; ` (as Outlook shows them), because names are often written "Last, First" and a comma cannot separate them. Earlier versions (before 0.5.1) used `, `; files written then keep that format until re-exported. `bcc` is only populated on mail sent from the mailbox. |
 | `recipients` | Only with `--resolve-recipients` / `RESOLVE_RECIPIENTS`: a list of `role` (`to`/`cc`/`bcc`), `name`, `smtp` (`null` when not resolved). |
 
 `sender_smtp_source` values, in the order they are tried (the first that yields a valid address wins):
@@ -291,6 +292,8 @@ The raw copy is `.txt` on purpose: ingestion jobs that read `*.md` will not inde
 **Normal recurring run (no `--start`, `--end`, `--sender`, `--subject` on the command line):**
 
 - Per folder, the scan starts at the saved watermark minus `OVERLAP_BUFFER_MINUTES` and runs to the current time.
+- The tool applies the date window itself: it reads the folder newest first and stops at the first message older than the window start. It does not use Outlook's date filter, whose date strings depend on regional settings and which returned an empty result on a real mailbox that held matching mail. Dates are compared as the clock values Outlook returns; the timezone label that `pywin32` attaches to them is ignored because it does not describe the value.
+- If a folder reports items but reading it returns none, that folder is reported as failed (exit code 2, watermark not advanced) instead of finishing as an empty, clean run.
 - Messages already exported are skipped by EntryID, even though they fall inside the overlap window.
 - The watermark is the point the scan reached, not the time of the newest message written. It advances only if the folder finished with zero failures, and it never moves backward.
 - A message that cannot be exported (for example its body cannot be read) is logged as an error with its EntryID, is **not** recorded as processed, and holds the folder's watermark in place. It is retried on every following run until it succeeds. Other messages in the same run are still exported and recorded.
@@ -318,7 +321,7 @@ The raw copy is `.txt` on purpose: ingestion jobs that read `*.md` will not inde
 5. Arguments: path to `outlook_export.py`. No flags are needed for normal recurring operation; the watermark handles incrementality. Do not add `--start`, `--end`, `--sender` or `--subject` to the scheduled task: those make a run "ad hoc", which does not save state (Section 7).
 6. Start in: the folder containing the scripts.
 7. **Run only when user is logged on**, if Outlook requires an interactive session. Running as a service/background task without an active profile session will fail.
-8. Confirm "Run with highest privileges" is not required unless your environment mandates it, since this is a user-context COM automation task, not a system service.
+8. Leave **"Run with highest privileges" unticked**. Outlook runs as a regular user, and a program running elevated cannot connect to a non-elevated Outlook (the error is "Server execution failed" or "Operation unavailable"). The same applies when testing by hand: use a normal PowerShell window, not "Run as administrator".
 9. On the Settings tab, set "If the task is already running, then the following rule applies" to **Do not start a new instance**. The tool also protects itself with a lock (Section 8.4), so this is a second layer.
 10. Alerting: Task Scheduler records the last run result. Alert on any non-zero result using the exit codes below.
 
@@ -380,10 +383,11 @@ If Outlook is waiting on a dialog (typically the "A program is trying to access 
 |---|---|---|
 | Exit code 3 on every scheduled run | The lock is held. Either a previous run is genuinely still going, or a lock file was left behind and its process ID now belongs to an unrelated program | Check `RUNS_DIR` for the last manifest and `LOCK_FILE` for the process ID and start time. If no export is running, delete the lock file. It is released automatically after `RUN_TIMEOUT_MINUTES` + 15 minutes |
 | Exit code 4, or "Run exceeded RUN_TIMEOUT_MINUTES" in the log | Outlook did not answer, usually because of a security prompt nobody was there to approve | Run `python outlook_export.py --check` interactively as the same user and approve any prompt; confirm programmatic access is allowed by policy (Section 9) |
+| "Could not connect to Outlook" (COM error 'Server execution failed' or 'Operation unavailable') | Classic Outlook is not running or still starting, or this program and Outlook run at different privilege levels (for example an Administrator PowerShell, or a scheduled task with "Run with highest privileges") | Open classic Outlook and wait for the Inbox to load; run from a normal, non-elevated window; untick "Run with highest privileges" on the task. The new Outlook has no COM support |
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
 | `sender` shows a name instead of an email address, or an address filter excludes mail it should match | The sender's SMTP address could not be resolved (`sender_smtp_source: "unresolved"`), typically a deleted Exchange mailbox or a restricted address book | Use `sender_x500` to identify the sender, filter on the display name, or check the warning count `filtered_unresolved_sender` in the run output |
-| No files written, no error | Date range or sender/subject filters excluded everything; check the summary line logged per folder (`written=`, `filtered_out=`, `dupes_skipped=`) in the log file or the latest run manifest | Widen filters or check `state.json` watermark manually |
+| No files written, no error | Date range or sender/subject filters excluded everything, or no mail falls in the window. Read the folder summary line in the log or the latest run manifest: `scanned` is how many items were read, `newest_seen` is the received time of the newest message, and `written`, `filtered_out`, `dupes_skipped` and `non_mail_skipped` say what happened to them. `scanned=0` on a folder that has mail cannot occur silently: it is reported as a failure | If `newest_seen` is older than your window, there is no mail in it. Otherwise widen filters or check the `state.json` watermark manually |
 | Duplicate-looking files after a `--reset-state` run | Files written by earlier versions have no EntryID suffix in their name, so re-exporting creates a second copy under the new name | Delete the old files (or the whole output folder) before a full re-export |
 | Exit code 2, or `export failed for EntryID ...` in the output | One or more messages could not be exported (e.g. body unreadable). They are retried on the next run and the folder's watermark is held back | Fix the cause shown in the message; re-run. A message that fails every run needs inspection in Outlook |
 | `State file ... is unreadable` and exit code 1 | `state.json` was corrupt; it was moved to `state.json.corrupt-<timestamp>` | Restore `state.json.bak` over `state.json`, or run with `--reset-state` |
