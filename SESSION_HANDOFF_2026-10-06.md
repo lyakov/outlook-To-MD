@@ -943,3 +943,18 @@ After the manual task run (section 25.11), the user reported three consecutive r
 Conclusion: the hourly trigger fires on schedule, the tool runs non-elevated under Task Scheduler, and Task Scheduler records exit code 0 for clean runs. Still not verified: that a trigger-started run exports a newly arrived message (no new mail may have arrived in those hours; the user was asked for a one-message test), a run with Outlook closed, a run after sleep or lock, and an exit code 1 or 2 as Task Scheduler reports it.
 
 Repository state to decide on: `master` (at `db0770d`) does not contain the code the user is running (0.5.1). The fixes since the last merge (`3012a24`, `c6e8ab6`, `f89ad57`, and the `; ` recipient change in `a42dcca`) exist only on the working branch, together with this handoff file. A pull request needs the user's instruction.
+
+### 25.13 Scheduled run exported new mail (user-reported, 2026-10-09 00:56 local)
+
+The user sent themselves a test message after the 23:56 run. The trigger-started run at 00:56:55 wrote one new Sent Items file (message time 00:08:56) and one new Inbox file (message time 00:10:21); both files had a last-write time of 00:56:55, and the next newest file was from the 2026-10-08 20:43 stateful run. The log lines for that run:
+
+| Folder | window start | scanned | written | dupes_skipped | non_mail_skipped | failed |
+|---|---|---|---|---|---|---|
+| inbox | 2026-10-08 20:56:58 | 3 | 1 | 0 | 1 | 0 |
+| sent | 2026-10-08 20:56:58 | 2 | 1 | 0 | 0 | 0 |
+
+The window start is the previous run's watermark (23:56:58) minus 180 minutes, as designed. `scanned` equals written + non-mail + the one boundary item in each folder. No message was written twice or missed. The Inbox non-mail item is unidentified (probably a meeting message).
+
+Conclusion: unattended hourly operation is verified end to end on the real mailbox for the normal case: trigger fires, Outlook connects non-elevated, new mail in both folders is exported once, state advances, exit code 0. Still not verified: Outlook closed or locked or asleep, a deliberate failure (exit 1 or 2) as Task Scheduler shows it, the watchdog against a real security prompt, text cleaning on real mail, attachments.
+
+Pull request: the code and docs (without this file) were opened as PR 4 from `claude/vigilant-mccarthy-rxubsu-code` into `master` on 2026-10-09 (one commit, 236 tests pass). Not merged at the time of this entry. A real display name used in an early version of the separator test was replaced with a fictitious one; the earlier commit `a42dcca` on this branch still contains it in history.
