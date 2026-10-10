@@ -93,7 +93,7 @@ from body_cleaning import (  # noqa: E402  (re-exported: tests and docs import t
     strip_tracking_pixels_html,
 )
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 log = logging.getLogger("outlook_export")
 

@@ -983,3 +983,13 @@ Failed run (21:26:31, tool 0.5.1):
 Recovery: the user sent themselves one email, unticked the setting, and ran the task again (21:37:47). `LastTaskResult` was 0. The window started 180 minutes before the old watermark (inbox `17:56:54.591357`, sent `17:56:54.626777`), so the whole gap was covered. Inbox: scanned 3, written 1, dupes_skipped 1, failed 0. Sent: scanned 2, written 1, dupes_skipped 0, failed 0. The one written message in each folder is the test email. The watermarks moved forward to `21:37:48.287814` (inbox) and `21:37:48.343197` (sent).
 
 Conclusion: a failed run exits 1, explains the cause, and leaves state untouched; the next run re-covers the period and writes each missed message once. Exit code 1 as Task Scheduler reports it is verified. Test B (Outlook closed) is not yet done; see F-16 (Dispatch may start Outlook instead of failing).
+
+### 25.17 Failure test B passed: Outlook closed (user-reported, 2026-10-09 21:43 local)
+
+The user chose File > Exit in Outlook and confirmed `Get-Process OUTLOOK` printed nothing, then ran the scheduled task from Task Scheduler. Result: `LastTaskResult` 0, task state Ready, log "Starting outlook_export 0.5.1" at 21:43:06 and "Run finished cleanly" at 21:43:10; no OUTLOOK process was present about two minutes later. The user saw no dialog (no report of one). The per-folder log lines of that run were not pasted.
+
+F-16 resolved: Windows starts Outlook in the background when the tool calls `Dispatch("Outlook.Application")`, the run completes, and Outlook exits again. A closed Outlook is not a failure for the hourly job, with an untested limit: a profile that prompts for a password or profile at startup would block a background start until the 60-minute time limit (exit 4, later runs exit 3).
+
+Change (version 0.5.2, working branch only, not yet in a PR): `CONNECT_HELP` no longer lists "Outlook is not running" as a cause (now: still starting or waiting on a dialog) and says a closed Outlook is not itself a problem; admin manual 1.7 gets Section 8.6 "Outlook closed or not yet started" and a corrected troubleshooting row. 236 tests pass. The wording change has no new test (the existing connection-error tests do not assert the old sentence).
+
+Failure testing status: forced connection failure and recovery (25.16) and Outlook closed (this section) both verified. Not verified: sleep or lock, a profile that prompts, watchdog against a real dialog, cleaning on real mail, attachments.

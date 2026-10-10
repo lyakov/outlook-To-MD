@@ -1,6 +1,6 @@
 [project]
 name = "outlook-to-md"
-version = "0.5.1"
+version = "0.5.2"
 description = "Export Microsoft Outlook mail to Markdown files with YAML frontmatter, for LLM ingestion."
 readme = "README.md"
 requires-python = ">=3.9"

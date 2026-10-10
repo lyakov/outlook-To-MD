@@ -1,7 +1,7 @@
 # Outlook Export Tool — Administrator Manual
 
 **Script:** `outlook_export.py`
-**Version:** 1.6 (tool version 0.5.1)
+**Version:** 1.7 (tool version 0.5.2)
 **Audience:** IT administrators / power users responsible for installing, configuring, and scheduling this tool
 **Last updated:** 2026-08-22
 
@@ -352,6 +352,12 @@ If Outlook is waiting on a dialog (typically the "A program is trying to access 
 
 ---
 
+### 8.6 Outlook closed or not yet started
+
+The tool asks Windows for Outlook. If Outlook is not running, Windows starts it in the background for the length of the run and it normally closes again afterwards. Tested on a real mailbox: with Outlook closed (confirmed with `Get-Process OUTLOOK` before the run) the scheduled task finished cleanly in about 4 seconds with exit code 0 and no Outlook process left afterwards. A closed Outlook therefore does not stop the hourly job.
+
+Limits of that result: it was tested with a profile that opens without prompts. If your Outlook profile asks for a password or a profile choice when it starts, a background start waits on that dialog, no mail is read until it is cleared, and the run ends only at `RUN_TIMEOUT_MINUTES` (exit code 4). Later hourly runs then report exit code 3 (lock held) until it ends. If you see this, open Outlook once, clear the dialog and keep Outlook open. Also note the task needs a logged-on user session (Section 8.1, step 7); with nobody logged on it will not run.
+
 ## 9. Security Considerations
 
 | Risk | Mitigation |
@@ -383,7 +389,7 @@ If Outlook is waiting on a dialog (typically the "A program is trying to access 
 |---|---|---|
 | Exit code 3 on every scheduled run | The lock is held. Either a previous run is genuinely still going, or a lock file was left behind and its process ID now belongs to an unrelated program | Check `RUNS_DIR` for the last manifest and `LOCK_FILE` for the process ID and start time. If no export is running, delete the lock file. It is released automatically after `RUN_TIMEOUT_MINUTES` + 15 minutes |
 | Exit code 4, or "Run exceeded RUN_TIMEOUT_MINUTES" in the log | Outlook did not answer, usually because of a security prompt nobody was there to approve | Run `python outlook_export.py --check` interactively as the same user and approve any prompt; confirm programmatic access is allowed by policy (Section 9) |
-| "Could not connect to Outlook" (COM error 'Server execution failed' or 'Operation unavailable') | Classic Outlook is not running or still starting, or this program and Outlook run at different privilege levels (for example an Administrator PowerShell, or a scheduled task with "Run with highest privileges") | Open classic Outlook and wait for the Inbox to load; run from a normal, non-elevated window; untick "Run with highest privileges" on the task. The new Outlook has no COM support |
+| "Could not connect to Outlook" (COM error 'Server execution failed' or 'Operation unavailable') | Outlook is still starting or waiting on a dialog (profile choice, password, update prompt), or this program and Outlook run at different privilege levels (for example an Administrator PowerShell, or a scheduled task with "Run with highest privileges") | Open classic Outlook, clear any dialog and wait for the Inbox to load; run from a normal, non-elevated window; untick "Run with highest privileges" on the task. The new Outlook has no COM support. A closed Outlook is not a cause: see Section 8.6 |
 | `ImportError: No module named win32com` | `pywin32` not installed, or installed in a different Python environment than the one running the script | Reinstall in the correct environment; verify with `python -m pip show pywin32` |
 | Script hangs indefinitely | Outlook security prompt awaiting user interaction, on a machine with no one present to click it | Pre-approve programmatic access in Trust Center, or run interactively the first time to grant trust |
 | `sender` shows a name instead of an email address, or an address filter excludes mail it should match | The sender's SMTP address could not be resolved (`sender_smtp_source: "unresolved"`), typically a deleted Exchange mailbox or a restricted address book | Use `sender_x500` to identify the sender, filter on the display name, or check the warning count `filtered_unresolved_sender` in the run output |

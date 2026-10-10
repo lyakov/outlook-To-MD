@@ -130,8 +130,9 @@ _CONNECT_ERRORS = {
 
 CONNECT_HELP = (
     "Could not connect to Outlook ({what}). Common causes: "
-    "(1) classic Outlook is not running, is still starting, or is showing a dialog: open it, wait "
-    "until the Inbox has loaded, and retry. "
+    "(1) Outlook is still starting or is waiting on a dialog (profile choice, password, update "
+    "prompt): open it, wait until the Inbox has loaded, and retry. (A closed Outlook is not "
+    "itself a problem: Windows starts it in the background when this program asks for it.) "
     "(2) This program and Outlook run at different privilege levels. Outlook normally runs as a "
     "regular user, so run this from a normal (non-elevated) window, and do not tick 'Run with "
     "highest privileges' on a scheduled task. "
