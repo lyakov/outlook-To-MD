@@ -970,3 +970,16 @@ The user reported that Q-01 is closed (employer approved the MIT license) and th
 Finding F-16 (from code review while planning the "Outlook closed" test): `outlook_adapter.connect()` uses `win32com.client.Dispatch("Outlook.Application")`, which starts Outlook if it is not running instead of failing. So closing Outlook may not produce an error at all: Outlook may start hidden and the run succeed, may stop on a profile dialog, or may hang. The connection-error text (CONNECT_HELP) says "classic Outlook is not running", which may then be wrong. Outcome to be reported by the user; adjust the text and docs only after seeing the real behavior.
 
 Failure-test plan given to the user: (A) tick "Run with highest privileges" on the task, run it once. Expected: the elevated task cannot reach the normal Outlook, so the log shows the explained connection error, `LastTaskResult` 1, `state.json` watermarks unchanged. Then untick, send a test message while the task was failing, run again: expected exit 0 and the message written once (recovery). (B) With Outlook closed, run the task once and report what happens (result code, log, whether an OUTLOOK process was started). End the task if it runs more than a few minutes; the tool's own watchdog (RUN_TIMEOUT_MINUTES, 60) would otherwise block hourly runs for up to an hour.
+
+### 25.16 Failure test A passed on Windows: forced connection failure, then recovery (user-reported, 2026-10-09 21:26 to 21:38 local)
+
+Setup: the user ticked "Run with highest privileges" on the scheduled task, so it could not reach the normal-privilege Outlook, and ran it once from Task Scheduler.
+
+Failed run (21:26:31, tool 0.5.1):
+- `LastTaskResult` was 1.
+- The log showed "Starting outlook_export" then one ERROR line: "Could not connect to Outlook (server execution failed)" followed by the three listed causes (Outlook not running or showing a dialog; different privilege levels, including "do not tick Run with highest privileges"; new Outlook has no COM support) and `[COM error -2146959355 ...]`. No Python traceback.
+- The saved watermarks were identical before and after (inbox `20:56:54.591357`, sent `20:56:54.626777`).
+
+Recovery: the user sent themselves one email, unticked the setting, and ran the task again (21:37:47). `LastTaskResult` was 0. The window started 180 minutes before the old watermark (inbox `17:56:54.591357`, sent `17:56:54.626777`), so the whole gap was covered. Inbox: scanned 3, written 1, dupes_skipped 1, failed 0. Sent: scanned 2, written 1, dupes_skipped 0, failed 0. The one written message in each folder is the test email. The watermarks moved forward to `21:37:48.287814` (inbox) and `21:37:48.343197` (sent).
+
+Conclusion: a failed run exits 1, explains the cause, and leaves state untouched; the next run re-covers the period and writes each missed message once. Exit code 1 as Task Scheduler reports it is verified. Test B (Outlook closed) is not yet done; see F-16 (Dispatch may start Outlook instead of failing).
